@@ -1,0 +1,752 @@
+import Phaser from 'phaser';
+import {
+  ALTO, ANCHO, BAJAS_POR_MEJORA, DANO_COSTRA, ENEMIGOS, FORJA, FUENTE, JEFE, JUGADOR, LLUVIA, MARTILLAZO, MEJORAS, OLEADAS,
+  REDUCIR_MOVIMIENTO, SECTORES, SUELO_Y, type TipoEnemigo, type TipoMejora,
+} from '../config';
+import { Brasa } from '../brasa';
+import { crearJefe, TIPOS_JEFE, type Acciones, type Disparo, type Jefe, type TipoJefe } from '../boss';
+import { BOTON, Controles } from '../controls';
+import { Estrellas } from '../starfield';
+import { activarAudio, alternarSonido, sfx } from '../audio';
+import { musica } from '../music';
+import { eventoDe, planOleada, posicion, type Evento, type PlanRacimo } from '../waves';
+
+interface Enemigo { o: Phaser.GameObjects.Image; tipo: TipoEnemigo; i: number; vida: number; destello: number; recarga: number; picado: { vx: number; vy: number; onda: number } | null; viva: boolean }
+interface Racimo { plan: PlanRacimo; t: number; bajada: number; miembros: Enemigo[]; proximoPicado: number }
+interface Bala { o: Phaser.GameObjects.Image; vx: number; vy: number }
+interface Chispa extends Bala { roja: boolean; perfora: boolean; tocados: Set<object> }
+interface Capsula { o: Phaser.GameObjects.Image; tipo: TipoMejora }
+
+const CLAVE_RECORD = 'forge9.record';
+const leerRecord = () => { try { return Number(localStorage.getItem(CLAVE_RECORD)) || 0; } catch { return 0; } };
+const guardarRecord = (n: number) => { try { localStorage.setItem(CLAVE_RECORD, String(n)); } catch { /* sin almacenamiento */ } };
+// Llama de 8x10: dos fotogramas para que titile. 3 = borde, 2 = medio, 1 = núcleo
+const LLAMA = [
+  ['...3....', '...33...', '..333...', '..3233.3', '.3322333', '.3222233', '33211223', '33211123', '.3321133', '..33333.'],
+  ['....3...', '...33...', '...333..', '3.3323..', '3332233.', '3322223.', '32211233', '32111233', '3311233.', '.33333..'],
+];
+const RESCOLDO = ['........', '........', '........', '........', '........', '...2....', '..22....', '.222.22.', '33333333', '.333333.'];
+const pistasVistas = new Set<number | string>();
+let ultimoPrimero: TipoJefe | null = null;
+const TEMPORALES = ['abanico', 'fuelle', 'perfora'] as const;
+
+export class GameScene extends Phaser.Scene {
+  private controles!: Controles;
+  private estrellas!: Estrellas;
+  private brasa!: Brasa;
+  private brillo!: Phaser.GameObjects.Image;
+  private cupula!: Phaser.GameObjects.Arc;
+  private micelio!: Phaser.GameObjects.Graphics;
+  private barra!: Phaser.GameObjects.Graphics;
+  private txtPuntos!: Phaser.GameObjects.Text;
+  private txtOleada!: Phaser.GameObjects.Text;
+  private txtCalor!: Phaser.GameObjects.Text;
+  private txtJefe!: Phaser.GameObjects.Text;
+  private aviso!: Phaser.GameObjects.Text;
+  private iconos!: Record<(typeof TEMPORALES)[number], Phaser.GameObjects.Image>;
+  private bombasHud: Phaser.GameObjects.Image[] = [];
+  private polvo!: Phaser.GameObjects.Particles.ParticleEmitter;
+  private restos!: Phaser.GameObjects.Particles.ParticleEmitter;
+  private vapor!: Phaser.GameObjects.Particles.ParticleEmitter;
+
+  private racimos: Racimo[] = [];
+  private pendientes: PlanRacimo[] = [];
+  private chispas: Chispa[] = [];
+  private esporas: Bala[] = [];
+  private capsulas: Capsula[] = [];
+  private bolsa: TipoMejora[] = [];
+  private jefe: Jefe | null = null;
+  private ordenJefes: TipoJefe[] = [];
+  private tiempos = { abanico: 0, fuelle: 0, perfora: 0 };
+  private escudo = false; private bombas = 0; private bajas = 0;
+  private cargando = -1;  // segundos de carga del martillazo; -1 si no se usa
+  private paralisis = 0;
+  private recargaBrotes = 0;
+  private evento: Evento | null = null;
+  private lluvia = 0; private gota = 0; private gotas = 0;
+  private nubes: Phaser.GameObjects.Image[] = [];
+  private sombra!: Phaser.GameObjects.Rectangle;
+  private pista!: Phaser.GameObjects.Text;
+  private vx = 0; private calor = 0; private bloqueo = 0; private recarga = 0;
+  private vidas = 0; private invul = 0; private puntos = 0; private record = 0;
+  private oleada = 0; private espera = 0; private congelado = 0;
+  private pausado = false; private fin = false; private finT = 0;
+
+  constructor() { super('Juego'); }
+
+  create(datos: { oleada?: number; jefe?: TipoJefe }) {
+    // La escena se reutiliza al reiniciar, así que se restablece todo
+    this.racimos = []; this.pendientes = []; this.chispas = []; this.esporas = []; this.capsulas = []; this.bolsa = [];
+    this.jefe = null; this.sortearJefes(datos?.jefe); this.tiempos = { abanico: 0, fuelle: 0, perfora: 0 };
+    this.escudo = this.pausado = this.fin = false;
+    this.vx = this.calor = this.bloqueo = this.recarga = this.invul = this.puntos = this.congelado = this.finT = this.bajas = this.paralisis = 0;
+    this.cargando = -1; this.recargaBrotes = 2; this.evento = null; this.lluvia = 0;
+    this.bombas = MARTILLAZO.cantidad; this.vidas = JUGADOR.vidas; this.record = leerRecord();
+    this.oleada = (datos?.oleada ?? 1) - 1;
+    this.espera = 0;
+
+    this.estrellas = new Estrellas(this);
+    this.nubes = [[90, 260, 6, 5], [470, 520, 7, 6], [240, 60, 8, 4]].map(([x, y, sx, sy]) =>
+      this.add.image(x, y, 'brillo').setScale(sx, sy).setAlpha(0.2).setBlendMode('ADD').setDepth(-12));
+    this.sombra = this.add.rectangle(270, 417, ANCHO, 835, 0x000000, 0).setDepth(-4);
+    this.cambiarSector();
+    this.add.image(270, ALTO, 'brillo').setTint(0xc23a10).setAlpha(0.45).setScale(7, 3).setBlendMode('ADD').setDepth(-5);
+    this.add.image(270, ALTO, 'fundicion').setOrigin(0.5, 1).setDepth(1);
+    this.micelio = this.add.graphics().setDepth(2);
+    this.brillo = this.add.image(270, JUGADOR.y, 'brillo').setTint(0xff6a14).setBlendMode('ADD').setDepth(3);
+    this.brasa = new Brasa(this, 270, JUGADOR.y);
+    this.brasa.setDepth(5);
+    this.cupula = this.add.circle(270, JUGADOR.y, 56, 0xe8edf2, 0.12).setStrokeStyle(4, 0xe8edf2, 0.9).setDepth(6).setVisible(false);
+
+    this.polvo = this.add.particles(0, 0, 'px', {
+      speed: { min: 60, max: 280 }, angle: { min: 180, max: 360 }, lifespan: { min: 120, max: 420 }, gravityY: 500,
+      scale: { start: 1.2, end: 0 }, tint: [0xffe06a, 0xff7a1a, 0xffffff], emitting: false,
+    }).setDepth(8);
+    this.restos = this.add.particles(0, 0, 'px', {
+      speed: { min: 60, max: 300 }, lifespan: { min: 250, max: 650 }, gravityY: 320, scale: { start: 2.2, end: 0 },
+      tint: [0x7cc42a, 0xd8ff6a, 0xa855f0, 0xecc9ff], emitting: false,
+    }).setDepth(7);
+    this.vapor = this.add.particles(0, 0, 'px', {
+      speedY: { min: -170, max: -70 }, speedX: { min: -60, max: 60 }, lifespan: 700,
+      scale: { start: 2, end: 5 }, alpha: { start: 0.5, end: 0 }, tint: 0xd8d0dc, emitting: false,
+    }).setDepth(8);
+
+    this.crearHud();
+    this.controles = new Controles(this);
+    this.input.keyboard?.on('keydown', (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      if (e.code === 'KeyM') this.mensaje(alternarSonido() ? 'SONIDO: OFF' : 'SONIDO: ON', 700);
+      else if ((e.code === 'KeyP' || e.code === 'Escape') && !this.fin) this.pausar(!this.pausado);
+      else if (['Enter', 'Space', 'ControlLeft', 'ControlRight', 'KeyG'].includes(e.code)) this.confirmar();
+    });
+    this.input.on('pointerdown', () => { activarAudio(); this.confirmar(); });
+
+    const alPerderFoco = () => { if (!this.fin) this.pausar(true); };
+    this.game.events.on('blur', alPerderFoco);
+    this.events.once('shutdown', () => this.game.events.off('blur', alPerderFoco));
+    this.pintarHud();
+  }
+
+  // Orden distinto en cada partida, sin repetir el primer jefe de la anterior
+  private sortearJefes(primero?: TipoJefe) {
+    const resto = Phaser.Utils.Array.Shuffle([...TIPOS_JEFE]);
+    const p = primero ?? resto.find(t => t !== ultimoPrimero)!;
+    this.ordenJefes = [p, ...resto.filter(t => t !== p)];
+    ultimoPrimero = p;
+  }
+
+  private cambiarSector() {
+    const s = SECTORES[Math.floor(Math.max(0, this.oleada) / JEFE.cada) % SECTORES.length];
+    this.cameras.main.setBackgroundColor(s.fondo);
+    for (const n of this.nubes) n.setTint(s.nube);
+    this.estrellas.tinte(s.estrellas);
+    return s.nombre;
+  }
+
+  private confirmar() {
+    if (this.pausado) this.pausar(false);
+    else if (this.fin && this.finT > 0.8) this.scene.restart({ oleada: 1 });
+  }
+
+  private pausar(si: boolean) {
+    this.pausado = si;
+    if (si) musica.parar(); else this.ponerMusica();
+    this.tweens.killTweensOf(this.aviso);
+    this.aviso.setAlpha(1).setScale(1).setText(si ? 'PAUSA\n\nENTER O TOCA\nPARA SEGUIR' : '');
+  }
+
+  // Más pulsaciones por minuto según avanza la partida
+  private ponerMusica() {
+    musica.iniciar(this.jefe ? 'jefe' : this.evento ? 'evento' : 'combate', Math.min(150, 112 + this.oleada * 3));
+  }
+
+  private mensaje(t: string, ms = 1100) {
+    if (this.pausado || this.fin) return;
+    this.tweens.killTweensOf(this.aviso);
+    this.aviso.setText(t).setAlpha(1).setScale(1.25);
+    this.tweens.add({ targets: this.aviso, scale: 1, duration: 180 });
+    this.tweens.add({ targets: this.aviso, alpha: 0, delay: ms, duration: 250 });
+  }
+
+  update(_t: number, ms: number) {
+    const dt = Math.min(ms, 50) / 1000;
+    if (this.pausado) return;
+    if (this.fin) { this.estrellas.update(dt); this.finT += dt; return; }
+    // Micropausa al destruir algo grande: da peso al golpe
+    if (this.congelado > 0) { this.congelado -= dt; return; }
+
+    if (this.controles.martillazo() && this.bombas > 0 && this.cargando < 0 && this.paralisis <= 0 && (!this.jefe || this.jefe.enEscena)) {
+      this.bombas--; this.cargando = 0; sfx.carga();
+    }
+    if (this.cargando >= 0) {
+      // Todo se detiene mientras Brasa levanta el martillo
+      this.cargando += dt;
+      this.brasa.animarMartillazo(Math.min(1, this.cargando / MARTILLAZO.carga));
+      this.brasa.setAlpha(1);
+      if (this.cargando >= MARTILLAZO.carga) this.soltarMartillazo();
+      this.pintarHud();
+      return;
+    }
+
+    this.estrellas.update(this.paralisis > 0 ? dt * 0.1 : dt);
+    this.moverJugador(dt);
+    this.moverChispas(dt);
+    this.moverCapsulas(dt);
+    if (this.paralisis > 0) {
+      this.paralisis -= dt;
+      this.jefe?.apagarDestello(dt);
+      for (const r of this.racimos) for (const e of r.miembros) this.apagarDestello(e, dt);
+      if (this.paralisis <= 0) this.tintarEnemigos(false);
+    } else {
+      this.gestionarOleada(dt);
+      this.moverEnemigos(dt);
+      if (!this.fin) this.jefe?.update(dt, this.brasa.x, this.acciones);
+      this.moverEsporas(dt);
+    }
+    if (!this.fin) this.colisiones();
+    this.pintarHud();
+  }
+
+  // ---------- Jugador y forja ----------
+  private moverJugador(dt: number) {
+    const b = this.brasa;
+    const objetivo = this.controles.eje(b.x) * JUGADOR.velMax;
+    this.vx += (objetivo - this.vx) * Math.min(1, JUGADOR.aceleracion * dt);
+    b.x = Phaser.Math.Clamp(b.x + this.vx * dt, JUGADOR.margen, ANCHO - JUGADOR.margen);
+
+    this.invul = Math.max(0, this.invul - dt);
+    b.setAlpha(this.invul > 0 && Math.floor(this.invul * 12) % 2 ? 0.35 : 1);
+    for (const k of TEMPORALES) this.tiempos[k] = Math.max(0, this.tiempos[k] - dt);
+
+    this.recarga -= dt;
+    this.calor = Math.max(0, this.calor - FORJA.enfriamiento * dt);
+    const forjando = this.controles.forjar && this.bloqueo <= 0;
+    if (this.bloqueo > 0) {
+      this.bloqueo -= dt;
+      this.calor = Math.max(0, this.bloqueo / FORJA.bloqueo);
+      if (Math.random() < 0.5) this.vapor.explode(1, b.x + Phaser.Math.Between(-28, 28), b.y + 10);
+      if (this.bloqueo <= 0) { this.calor = 0; sfx.listo(); }
+    } else if (forjando && this.recarga <= 0) this.golpeYunque();
+
+    b.animar(this.recarga / FORJA.cadencia, forjando, this.calor, (this.vx / JUGADOR.velMax) * 6);
+    this.brillo.setPosition(b.x, b.y).setAlpha(0.2 + this.calor * 0.6).setScale(1.4 + this.calor);
+    this.cupula.setPosition(b.x, b.y).setVisible(this.escudo);
+  }
+
+  private golpeYunque() {
+    const roja = this.calor >= FORJA.alRojo, perfora = this.tiempos.perfora > 0;
+    const x = this.brasa.x, y = this.brasa.y + 4;
+    // Cada golpe despide varias chispas en abanico
+    const lados = this.tiempos.abanico > 0 ? [-2.6, -1.2, 0, 1.2, 2.6] : [-0.5, 0.5];
+    for (const l of lados) {
+      const vx = l * (this.tiempos.abanico > 0 ? 75 : 24) + Phaser.Math.Between(-10, 10);
+      const o = this.add.image(x + l * 20, y - Math.random() * 14, perfora ? 'chispa_perfora' : roja ? 'chispa_roja' : 'chispa')
+        .setDepth(6).setRotation(Math.atan2(vx, FORJA.velocidad));
+      this.chispas.push({ o, roja, perfora, vx, vy: -FORJA.velocidad, tocados: new Set() });
+    }
+    this.recarga = FORJA.cadencia;
+    this.calor += FORJA.calorPorGolpe * (this.tiempos.fuelle > 0 ? 0.35 : 1);
+    this.polvo.explode(7, x, y + 6);
+    sfx.yunque(this.calor);
+    if (this.calor >= 1) {
+      this.calor = 1; this.bloqueo = FORJA.bloqueo;
+      sfx.sobrecarga(); this.vapor.explode(14, x, y); this.temblor(120, 0.004);
+    }
+  }
+
+  // ---------- Martillazo ----------
+  private soltarMartillazo() {
+    const x = this.brasa.x, y = this.brasa.y + 10;
+    this.cargando = -1;
+    this.paralisis = MARTILLAZO.paralisis;
+    this.recarga = 0.4; this.calor = 0; this.bloqueo = 0; // el golpe también descarga el calor
+    this.invul = Math.max(this.invul, 0.6);
+    sfx.martillazo();
+    this.temblor(420, 0.02);
+    if (!REDUCIR_MOVIMIENTO) this.cameras.main.flash(200, 255, 200, 120);
+    this.polvo.explode(60, x, y);
+    // Ondas de choque que barren la pantalla
+    for (let i = 0; i < 3; i++) {
+      const onda = this.add.circle(x, y, 40).setStrokeStyle(12 - i * 3, [0xffffff, 0xffb030, 0xff5a10][i], 1).setDepth(9);
+      this.tweens.add({ targets: onda, radius: 960, alpha: 0, delay: i * 80, duration: 650, ease: 'Cubic.easeOut', onComplete: () => onda.destroy() });
+    }
+    for (const s of this.esporas) { this.polvo.explode(3, s.o.x, s.o.y); s.o.destroy(); }
+    this.esporas = [];
+    for (const r of this.racimos) {
+      for (const e of r.miembros) {
+        if (e.o.y < -10) continue; // fuera de pantalla no afecta
+        e.vida -= MARTILLAZO.dano;
+        if (e.vida <= 0) this.destruir(e, false);
+      }
+      r.miembros = r.miembros.filter(e => e.viva);
+    }
+    this.racimos = this.racimos.filter(r => r.miembros.length);
+    this.congelado = 0;
+    this.redibujarMicelio();
+    if (this.jefe?.enEscena && this.jefe.golpear(MARTILLAZO.danoJefe, true)) this.matarJefe();
+    this.tintarEnemigos(true);
+  }
+
+  // Los paralizados se ven de color ceniza
+  private tintarEnemigos(si: boolean) {
+    const os = this.racimos.flatMap(r => r.miembros.map(e => e.o));
+    if (this.jefe) os.push(...this.jefe.piezas);
+    for (const o of os) { if (si) o.setTint(0x8f8aa8); else o.clearTint(); }
+  }
+
+  // ---------- Proyectiles ----------
+  private avanzar(l: Bala[], dt: number) { for (const b of l) { b.o.x += b.vx * dt; b.o.y += b.vy * dt; } }
+
+  private moverChispas(dt: number) {
+    this.avanzar(this.chispas, dt);
+    this.chispas = this.chispas.filter(c => { if (c.o.active && c.o.y > -30) return true; c.o.destroy(); return false; });
+  }
+
+  private moverEsporas(dt: number) {
+    this.avanzar(this.esporas, dt);
+    this.esporas = this.esporas.filter(s => { if (s.o.active && s.o.y < SUELO_Y && s.o.x > -30 && s.o.x < ANCHO + 30) return true; s.o.destroy(); return false; });
+  }
+
+  // Lo que los jefes pueden hacer en la escena
+  private acciones: Acciones = {
+    disparar: d => this.lanzarEspora(d),
+    invocar: () => this.invocar(),
+    roca: x => this.soltarLibre('escoria', Phaser.Math.Clamp(x, 30, ANCHO - 30), 240, 0, 190, 0),
+    impacto: (x, y) => { sfx.aplasta(); this.temblor(260, 0.016); this.polvo.explode(40, x, y); this.vapor.explode(10, x, y - 20); },
+    rayo: () => { sfx.rayo(); this.temblor(200, 0.006); },
+  };
+
+  private lanzarEspora(d: Disparo) {
+    this.esporas.push({ o: this.add.image(d.x, d.y, 'espora').setDepth(6), vx: d.vx, vy: d.vy });
+  }
+
+  // ---------- Mejoras ----------
+  private soltarMejora(x: number, y: number) {
+    if (!this.bolsa.length) this.bolsa = Phaser.Utils.Array.Shuffle(['abanico', 'fuelle', 'perfora', 'temple', 'martillo'] as TipoMejora[]);
+    let tipo = this.bolsa.pop()!;
+    // No ofrece algo que ya está al máximo
+    if ((tipo === 'martillo' && this.bombas >= MARTILLAZO.cantidad) || (tipo === 'temple' && this.escudo)) tipo = 'abanico';
+    this.capsulas.push({ o: this.add.image(Phaser.Math.Clamp(x, 40, ANCHO - 40), y, 'm_' + tipo).setDepth(6), tipo });
+  }
+
+  private moverCapsulas(dt: number) {
+    this.capsulas = this.capsulas.filter(c => {
+      c.o.y = Math.min(c.o.y + 170 * dt, JUGADOR.y + 20);
+      // Al llegar al suelo espera un poco y parpadea antes de desaparecer
+      if (c.o.y >= JUGADOR.y + 20) {
+        const t = (c.o.getData('t') ?? 2.5) - dt;
+        c.o.setData('t', t).setAlpha(t < 1.2 && Math.floor(t * 10) % 2 ? 0.3 : 1);
+        if (t <= 0) { c.o.destroy(); return false; }
+      }
+      if (Math.abs(c.o.x - this.brasa.x) > 54 || Math.abs(c.o.y - this.brasa.y) > 60) return true;
+      this.aplicarMejora(c.tipo);
+      c.o.destroy();
+      return false;
+    });
+  }
+
+  private aplicarMejora(t: TipoMejora) {
+    if (t === 'temple') this.escudo = true;
+    else if (t === 'martillo') this.bombas = Math.min(MARTILLAZO.cantidad, this.bombas + 1);
+    else {
+      this.tiempos[t] = MEJORAS[t].dura;
+      if (t === 'fuelle' && this.bloqueo > 0) { this.bloqueo = 0; this.calor = 0; }
+    }
+    sfx.mejora();
+    this.polvo.explode(16, this.brasa.x, this.brasa.y);
+    this.flotante(this.brasa.x, this.brasa.y - 64, MEJORAS[t].nombre, '#' + MEJORAS[t].color.toString(16).padStart(6, '0'), 13, 1300);
+  }
+
+  // ---------- Oleadas, enemigos y jefe ----------
+  private gestionarOleada(dt: number) {
+    this.espera -= dt;
+    if (this.lluvia > 0) { this.llover(dt); return; }
+    if (this.pendientes.length) {
+      // El siguiente racimo entra por tiempo, o antes si la pantalla está limpia
+      if (this.espera <= 0 || (!this.racimos.length && this.espera < this.separacion - 1)) {
+        this.crearRacimo(this.pendientes.shift()!);
+        this.espera = this.separacion;
+      }
+      return;
+    }
+    if (this.racimos.length || this.jefe) return;
+    this.espera = Math.min(this.espera, 0.8);
+    if (this.espera > 0) return;
+
+    this.oleada++;
+    this.evento = eventoDe(this.oleada);
+    this.tweens.add({ targets: this.sombra, fillAlpha: this.evento === 'apagon' ? 0.75 : 0, duration: 600 });
+    if (this.oleada % JEFE.cada === 0) {
+      const n = this.oleada / JEFE.cada;
+      const j = this.jefe = crearJefe(this, this.ordenJefes[(n - 1) % this.ordenJefes.length], n);
+      this.mensaje(`¡ALERTA!\n\n${j.nombre}`, 1700);
+      this.mostrarPista(j.nombre, j.consejo);
+      sfx.alerta();
+      this.ponerMusica();
+      return;
+    }
+    this.pendientes = planOleada(this.oleada);
+    this.espera = 1.4;
+    this.ponerMusica();
+    if (this.evento === 'lluvia') {
+      this.lluvia = LLUVIA.dura; this.gota = 1.6; this.gotas = 0;
+      this.mensaje('LLUVIA\nDE ESCORIA', 1600);
+    } else if (this.evento === 'apagon') this.mensaje('APAGON', 1600);
+    else if (this.evento === 'enjambre') this.mensaje('ENJAMBRE', 1600);
+    else if (this.oleada % JEFE.cada === 1) this.mensaje(`OLEADA ${this.oleada}\n\n${this.cambiarSector()}`, 1800);
+    else this.mensaje(`OLEADA ${this.oleada}`);
+    if (this.oleada > 1) sfx.oleada();
+    this.ensenar();
+  }
+
+  // Explica la novedad de cada oleada, sin parar el juego y una vez por visita
+  private ensenar() {
+    const tactil = window.matchMedia('(pointer: coarse)').matches;
+    const pistas: Record<number, string> = {
+      1: `${tactil ? 'DESLIZA EL DEDO' : 'ESPACIO'} PARA FORJAR\nSI SE APAGAN LOS FUEGOS, PIERDES`,
+      2: `BOMBA: ${tactil ? 'TOCA LOS MARTILLOS' : 'TECLA B'}\nGOLPEA Y PARALIZA A TODOS`,
+      3: 'ESQUIVA LAS ROCAS\nLAS DORADAS DAN MEJORAS',
+      4: 'LA COSTRA SE ROMPE AL ROJO\nSI LLENAS EL CALOR, TE BLOQUEAS',
+      6: 'LAS VAINAS SUELTAN LARVAS',
+      8: 'TUS CHISPAS DAN LUZ',
+    };
+    if (pistas[this.oleada]) this.mostrarPista(this.oleada, pistas[this.oleada]);
+  }
+
+  private mostrarPista(clave: number | string, p: string) {
+    if (pistasVistas.has(clave)) return;
+    pistasVistas.add(clave);
+    this.pista.setText(p).setVisible(true);
+    this.time.delayedCall(4500, () => this.pista.setVisible(false));
+  }
+
+  // Cada oleada junta más los racimos
+  private get separacion() { return Math.max(OLEADAS.separacionMin, OLEADAS.separacion - (this.oleada - 1) * 0.25); }
+
+  private crearRacimo(plan: PlanRacimo) {
+    const miembros = plan.tipos.map((tipo, i): Enemigo => ({
+      o: this.add.image(-100, -100, tipo).setDepth(4), tipo, i,
+      vida: ENEMIGOS[tipo].vida, destello: 0, recarga: 2 + Math.random() * 1.5, picado: null, viva: true,
+    }));
+    this.racimos.push({ plan, t: 0, bajada: 0, miembros, proximoPicado: 3.5 });
+  }
+
+  // Rocas que caen: algunas apuntan a Brasa para que no pueda quedarse quieto
+  private llover(dt: number) {
+    this.lluvia -= dt;
+    if ((this.gota -= dt) > 0) return;
+    this.gota = Math.max(LLUVIA.cadaMin, LLUVIA.cada - this.oleada * 0.022);
+    const mena = ++this.gotas % LLUVIA.menaCada === 5;
+    const x = !mena && this.gotas % 5 === 0 ? this.brasa.x : Phaser.Math.Between(30, ANCHO - 30);
+    this.soltarLibre(mena ? 'mena' : 'escoria', x, -40, Phaser.Math.Between(-35, 35), LLUVIA.vel * (0.85 + Math.random() * 0.4) + this.oleada * 6, 0);
+  }
+
+  // Enemigo suelto, sin racimo
+  private soltarLibre(tipo: TipoEnemigo, x: number, y: number, vx: number, vy: number, onda: number) {
+    this.crearRacimo({ forma: 'libre', tipos: [tipo], x, giro: 1 });
+    const e = this.racimos[this.racimos.length - 1].miembros[0];
+    e.o.setPosition(x, y);
+    e.picado = { vx, vy, onda };
+  }
+
+  private invocar() {
+    if (this.racimos.length < 2) this.crearRacimo({ forma: 'cadena', tipos: ['brote', 'brote', 'brote', 'brote', 'brote'], x: 270, giro: this.brasa.x > 270 ? 1 : -1 });
+  }
+
+  private moverEnemigos(dt: number) {
+    const vel = Math.min(OLEADAS.velMax, OLEADAS.velBase + (this.oleada - 1) * OLEADAS.velPorOleada);
+    for (const r of this.racimos) {
+      r.t += dt;
+      // Entran rápido y frenan al llegar a la zona de juego
+      r.bajada += (r.bajada < 200 ? 170 : r.plan.tipos[0] === 'larva' ? vel * 1.35 : vel) * dt;
+
+      // Las agujas se sueltan del racimo y caen hacia el jugador
+      if (r.plan.forma === 'cuna' && r.t > r.proximoPicado) {
+        const libres = r.miembros.filter(e => !e.picado);
+        if (libres.length) {
+          const e = Phaser.Utils.Array.GetRandom(libres);
+          e.picado = { vx: Phaser.Math.Clamp((this.brasa.x - e.o.x) / 1.9, -130, 130), vy: OLEADAS.velPicado + this.oleada * 10, onda: 0 };
+        }
+        r.proximoPicado = r.t + Math.max(0.7, 1.5 - this.oleada * 0.08);
+      }
+
+      for (const e of r.miembros) {
+        if (e.picado) {
+          const q = e.picado;
+          e.o.x += (q.vx + Math.sin(r.t * 5) * q.onda) * dt; e.o.y += q.vy * dt;
+          if ((e.o.x < 24 && q.vx < 0) || (e.o.x > ANCHO - 24 && q.vx > 0)) q.vx *= -1;
+          if (e.tipo === 'escoria' || e.tipo === 'mena') e.o.angle += q.vy * 0.4 * dt; else e.o.setAngle(-q.vx * 0.12);
+        } else {
+          const p = posicion(r.plan, e.i, r.t, r.bajada);
+          e.o.setPosition(Phaser.Math.Clamp(p.x, 28, ANCHO - 28), p.y).setAngle(Math.sin(r.t * 3 + e.i) * 6);
+        }
+        this.apagarDestello(e, dt);
+
+        if (e.tipo === 'saco' && e.o.y > 40 && e.o.y < 620 && (e.recarga -= dt) <= 0) {
+          e.recarga = Math.max(1.3, 2.6 - this.oleada * 0.1);
+          this.lanzarEspora({ x: e.o.x, y: e.o.y + 24, vx: Phaser.Math.Clamp((this.brasa.x - e.o.x) * 0.3, -90, 90), vy: OLEADAS.velEspora + this.oleada * 6 });
+        }
+        if (e.o.y + ENEMIGOS[e.tipo].mh >= SUELO_Y) {
+          e.viva = false;
+          this.restos.explode(10, e.o.x, e.o.y); e.o.destroy();
+          if (e.tipo === 'escoria' || e.tipo === 'mena') continue; // las rocas se estrellan sin dañar la forja
+          if (this.invul <= 0) this.recibirDano(); // un racimo entero no quita todas las vidas de golpe
+          if (this.fin) return;
+        }
+      }
+      r.miembros = r.miembros.filter(e => e.viva);
+    }
+    this.racimos = this.racimos.filter(r => r.miembros.length);
+    this.fuegoBrotes(dt);
+    this.iluminar();
+    this.redibujarMicelio();
+  }
+
+  // En el apagón solo se ve lo que alumbran las chispas y la forja
+  private iluminar() {
+    const oscuro = this.evento === 'apagon';
+    for (const r of this.racimos) {
+      for (const e of r.miembros) {
+        if (!oscuro) { e.o.setAlpha(1); continue; }
+        let luz = 0.1;
+        for (const c of this.chispas) luz = Math.max(luz, 1.25 - Math.hypot(c.o.x - e.o.x, c.o.y - e.o.y) / 150);
+        luz = Math.max(luz, 1.3 - Math.abs(e.o.y - this.brasa.y) / 260);
+        // La luz se apaga poco a poco para poder recordar dónde estaban
+        e.o.setAlpha(Math.min(1, Math.max(luz, e.o.alpha - 0.012)));
+      }
+    }
+  }
+
+  private fuegoBrotes(dt: number) {
+    if (this.oleada < 2 || (this.recargaBrotes -= dt) > 0) return;
+    this.recargaBrotes = Math.max(OLEADAS.fuegoBrotesMin, OLEADAS.fuegoBrotes - this.oleada * 0.2) * (0.7 + Math.random() * 0.6);
+    const aptos = this.racimos.flatMap(r => r.miembros).filter(e => e.tipo === 'brote' && e.o.y > 30 && e.o.y < 560);
+    if (!aptos.length) return;
+    const e = Phaser.Utils.Array.GetRandom(aptos);
+    this.lanzarEspora({ x: e.o.x, y: e.o.y + 20, vx: Phaser.Math.Clamp((this.brasa.x - e.o.x) * 0.35, -110, 110), vy: OLEADAS.velEspora + this.oleada * 6 });
+  }
+
+  private apagarDestello(e: Enemigo, dt: number) {
+    if (e.destello > 0 && (e.destello -= dt) <= 0) e.o.setTexture(e.tipo);
+  }
+
+  private redibujarMicelio() {
+    this.micelio.clear();
+    if (this.evento === 'apagon') return;
+    for (const r of this.racimos) {
+      const u = r.miembros.filter(e => !e.picado);
+      for (let k = 1; k < u.length; k++) {
+        const a = u[k - 1].o, b = u[k].o;
+        if (u[k].i - u[k - 1].i > 1) continue; // hilo roto si falta un miembro
+        this.micelio.lineStyle(6, 0x3f7a1c, 0.35).lineBetween(a.x, a.y, b.x, b.y);
+        this.micelio.lineStyle(2, 0xd8ff6a, 0.55).lineBetween(a.x, a.y, b.x, b.y);
+      }
+    }
+  }
+
+  private matarJefe() {
+    const { x, y } = this.jefe!.o;
+    this.jefe!.destruir();
+    this.jefe = null;
+    this.puntos += JEFE.puntos;
+    for (const s of this.esporas) s.o.destroy();
+    this.esporas = [];
+    this.vidas = Math.min(JUGADOR.vidas, this.vidas + 1);
+    this.bombas = Math.min(MARTILLAZO.cantidad, this.bombas + 1);
+    for (let i = 0; i < 9; i++) {
+      this.time.delayedCall(i * 110, () => {
+        this.restos.explode(26, x + Phaser.Math.Between(-80, 80), y + Phaser.Math.Between(-60, 60));
+        this.temblor(120, 0.008); sfx.explota();
+      });
+    }
+    this.flotante(x, y, `+${JEFE.puntos}`, '#ffe06a', 24, 1500);
+    this.mensaje('JEFE DESTRUIDO\n\n+1 FUEGO  +1 BOMBA', 2000);
+    this.soltarMejora(x, y);
+    this.espera = 3;
+  }
+
+  // ---------- Colisiones ----------
+  private colisiones() {
+    const toca = (a: { x: number; y: number }, b: { x: number; y: number }, w: number, h: number) =>
+      Math.abs(a.x - b.x) < w && Math.abs(a.y - b.y) < h;
+    const gastar = (c: Chispa, blanco: object) => {
+      this.polvo.explode(4, c.o.x, c.o.y);
+      if (c.perfora) c.tocados.add(blanco); else c.o.destroy();
+    };
+
+    for (const r of this.racimos) {
+      for (const e of r.miembros) {
+        const d = ENEMIGOS[e.tipo];
+        for (const c of this.chispas) {
+          if (!c.o.active || c.tocados.has(e) || !toca(c.o, e.o, d.mw + 6, d.mh + 12)) continue;
+          gastar(c, e);
+          e.vida -= e.tipo === 'costra' ? (c.roja || c.perfora ? DANO_COSTRA.rojo : DANO_COSTRA.normal) : 1;
+          e.destello = 0.07; e.o.setTexture(e.tipo + '_b');
+          if (e.vida <= 0) { this.destruir(e, c.roja); break; }
+          if (e.tipo === 'costra' && !c.roja) sfx.rebote(); else sfx.impacto();
+        }
+        if (e.viva && this.invul <= 0 && toca(e.o, this.brasa, d.mw + 18, d.mh + 28)) {
+          this.destruir(e, false);
+          this.recibirDano();
+          if (this.fin) return;
+        }
+      }
+      r.miembros = r.miembros.filter(e => e.viva);
+    }
+    this.racimos = this.racimos.filter(r => r.miembros.length);
+    if (this.paralisis > 0) this.redibujarMicelio();
+
+    for (const c of this.chispas) {
+      const j = this.jefe;
+      if (!j) break;
+      if (!c.o.active || c.tocados.has(j) || !j.enEscena) continue;
+      const pieza = j.bloquear(c.o.x, c.o.y, c.roja ? 2 : 1, c.tocados);
+      if (pieza) { gastar(c, pieza); sfx.rebote(); if (!c.o.active) continue; }
+      if (!toca(c.o, j.o, j.mw, j.mh)) continue;
+      gastar(c, j);
+      if (j.abierto) sfx.impacto(); else sfx.rebote();
+      if (j.golpear(c.roja ? 1.5 : 1)) this.matarJefe(); // al rojo también hace más daño al jefe
+    }
+
+    if (this.invul <= 0 && this.paralisis <= 0 && this.jefe?.peligro(this.brasa.x)) {
+      this.recibirDano();
+      if (this.fin) return;
+    }
+
+    for (const s of this.esporas) {
+      // Las esporas se pueden derribar
+      const c = this.chispas.find(q => q.o.active && !q.tocados.has(s) && toca(q.o, s.o, 15, 20));
+      if (c) { gastar(c, s); this.restos.explode(5, s.o.x, s.o.y); s.o.destroy(); continue; }
+      if (this.invul <= 0 && toca(s.o, this.brasa, 25, 36)) {
+        s.o.destroy(); this.recibirDano();
+        if (this.fin) return;
+      }
+    }
+    this.chispas = this.chispas.filter(c => c.o.active);
+    this.esporas = this.esporas.filter(s => s.o.active);
+  }
+
+  private destruir(e: Enemigo, roja: boolean) {
+    e.viva = false;
+    const { x, y } = e.o;
+    const pts = ENEMIGOS[e.tipo].puntos * (roja ? 2 : 1);
+    this.puntos += pts;
+    this.restos.explode(e.tipo === 'saco' ? 28 : 12, x, y);
+    e.o.destroy();
+    sfx.explota();
+    if (e.tipo === 'saco') { this.congelado = 0.05; this.temblor(130, 0.006); }
+    this.flotante(x, y, `+${pts}`, roja ? '#ff9a26' : '#ffffff', roja ? 18 : 13, 650);
+    if (e.tipo === 'vaina') for (const l of [-1, 0, 1]) this.soltarLibre('larva', x + l * 16, y, l * 70, 135 + this.oleada * 4, 120);
+    if (e.tipo === 'mena') { this.soltarMejora(x, y); return; }
+    this.bajas += e.tipo === 'larva' || e.tipo === 'escoria' ? 0.4 : 1;
+    if (this.bajas >= BAJAS_POR_MEJORA) { this.bajas = Phaser.Math.Between(-4, 4); this.soltarMejora(x, y); }
+  }
+
+  private flotante(x: number, y: number, t: string, color: string, tam: number, ms: number) {
+    const o = this.add.text(x, y, t, { fontFamily: FUENTE, fontSize: `${tam}px`, color }).setOrigin(0.5).setDepth(20);
+    o.x = Phaser.Math.Clamp(x, o.width / 2 + 10, ANCHO - o.width / 2 - 10);
+    this.tweens.add({ targets: o, y: y - 42, alpha: 0, duration: ms, ease: 'Quad.easeIn', onComplete: () => o.destroy() });
+  }
+
+  private recibirDano() {
+    this.invul = JUGADOR.invulnerable;
+    if (this.escudo) {
+      this.escudo = false;
+      sfx.escudo(); this.polvo.explode(24, this.brasa.x, this.brasa.y); this.temblor(120, 0.005);
+      return;
+    }
+    this.vidas--;
+    sfx.dano();
+    this.polvo.explode(20, this.brasa.x, this.brasa.y);
+    this.temblor(260, 0.013);
+    if (!REDUCIR_MOVIMIENTO) this.cameras.main.flash(120, 190, 30, 20);
+    if (this.vidas <= 0) this.terminar();
+  }
+
+  private terminar() {
+    this.fin = true;
+    const nuevo = this.puntos > this.record;
+    if (nuevo) { this.record = this.puntos; guardarRecord(this.puntos); }
+    musica.parar();
+    sfx.fin();
+    this.polvo.explode(50, this.brasa.x, this.brasa.y);
+    this.brasa.setVisible(false); this.brillo.setVisible(false); this.cupula.setVisible(false);
+    this.pintarHud();
+    this.tweens.killTweensOf(this.aviso);
+    this.add.rectangle(270, 400, ANCHO, 330, 0x1d1420, 0.94).setDepth(39);
+    this.add.rectangle(270, 236, ANCHO, 4, 0xff7a1a).setDepth(39);
+    this.add.rectangle(270, 564, ANCHO, 4, 0xff7a1a).setDepth(39);
+    this.aviso.setPosition(270, 400).setAlpha(1).setScale(1).setFontSize(20)
+      .setText(`LA FORJA SE APAGA\n\n${this.puntos} PUNTOS\n${nuevo ? '¡NUEVA MARCA!' : `MEJOR: ${this.record}`}\n\nENTER O TOCA\nPARA REPETIR`);
+  }
+
+  private temblor(ms: number, f: number) { if (!REDUCIR_MOVIMIENTO) this.cameras.main.shake(ms, f); }
+
+  // ---------- Marcadores ----------
+  private crearHud() {
+    const texto = (x: number, y: number, t: string, tam: number, color: string) =>
+      this.add.text(x, y, t, { fontFamily: FUENTE, fontSize: `${tam}px`, color, align: 'center', lineSpacing: 14 }).setDepth(30);
+    this.txtPuntos = texto(18, 18, '', 16, '#ffffff');
+    this.txtOleada = texto(ANCHO - 18, 18, '', 16, '#ffc58a').setOrigin(1, 0);
+    this.txtJefe = texto(270, 52, 'LA MATRIZ', 13, '#ff9ac8').setOrigin(0.5, 0);
+    this.barra = this.add.graphics().setDepth(29);
+    this.txtCalor = texto(28, 878, 'CALOR', 14, '#ffe9c8');
+    texto(ANCHO - 28, 878, 'FORJA', 14, '#ffe9c8').setOrigin(1, 0);
+    this.pista = texto(270, 640, '', 14, '#ffe9c8').setOrigin(0.5).setBackgroundColor('#1d1420').setPadding(12, 10, 12, 10).setVisible(false);
+    this.bombasHud = Array.from({ length: MARTILLAZO.cantidad }, (_, i) =>
+      this.add.image(BOTON.x - 19 + i * 38, BOTON.y, 'martillo').setAngle(20).setDepth(30));
+    this.iconos = {
+      abanico: this.add.image(0, 0, 'm_abanico'), fuelle: this.add.image(0, 0, 'm_fuelle'), perfora: this.add.image(0, 0, 'm_perfora'),
+    };
+    for (const o of Object.values(this.iconos)) o.setDepth(30).setVisible(false);
+    this.aviso = texto(270, 400, '', 24, '#ffe06a').setOrigin(0.5).setDepth(40);
+  }
+
+  private pintarHud() {
+    this.txtPuntos.setText(String(this.puntos).padStart(5, '0'));
+    this.txtOleada.setText(`OLEADA ${Math.max(1, this.oleada)}`);
+    const g = this.barra.clear();
+    const caliente = this.calor >= FORJA.alRojo;
+    const x = 28, y = 904, w = 200, h = 20;
+    g.fillStyle(0x0b0710).fillRect(x - 4, y - 4, w + 8, h + 8);
+    g.fillStyle(this.bloqueo > 0 ? 0x8a8090 : this.tiempos.fuelle > 0 ? 0x5fd8ff : caliente ? 0xff4a12 : 0xffb030).fillRect(x, y, w * Math.min(1, this.calor), h);
+    g.fillStyle(0xffffff).fillRect(x + w * FORJA.alRojo, y - 4, 3, h + 8); // umbral de puntos dobles
+    this.txtCalor.setText(this.bloqueo > 0 ? '¡BLOQUEADO!' : caliente ? 'AL ROJO x2' : 'CALOR');
+
+    // Martillazos: también es el botón táctil
+    g.fillStyle(0x0b0710).fillRect(BOTON.x - 44, BOTON.y - 32, 88, 64);
+    g.lineStyle(3, this.bombas ? 0xff7a1a : 0x4a3a48).strokeRect(BOTON.x - 44, BOTON.y - 32, 88, 64);
+    this.bombasHud.forEach((o, i) => o.setAlpha(i < this.bombas ? 1 : 0.18));
+
+    for (let i = 0; i < JUGADOR.vidas; i++) {
+      const vx = ANCHO - 28 - (JUGADOR.vidas - i) * 32 + 8;
+      // Cada vida es un fuego de la forja; al perderla queda solo el rescoldo
+      const viva = i < this.vidas;
+      const dibujo = viva ? LLAMA[Math.floor(this.time.now / 170 + i) % 2] : RESCOLDO;
+      dibujo.forEach((f, fy) => [...f].forEach((v, fx) => {
+        if (v === '.') return;
+        g.fillStyle(viva ? [0xfff3b0, 0xffb030, 0xff4a12][Number(v) - 1] : v === '2' ? 0x5a5262 : 0x3a3340).fillRect(vx + fx * 3, y - 4 + fy * 3, 3, 3);
+      }));
+    }
+
+    // Mejoras activas con su tiempo restante
+    let n = 0;
+    for (const k of TEMPORALES) {
+      const t = this.tiempos[k], o = this.iconos[k];
+      o.setVisible(t > 0);
+      if (t <= 0) continue;
+      const ix = 40 + n++ * 54;
+      o.setPosition(ix, 70);
+      g.fillStyle(0x3a2a38).fillRect(ix - 22, 97, 45, 6);
+      g.fillStyle(MEJORAS[k].color).fillRect(ix - 22, 97, 45 * (t / MEJORAS[k].dura), 6);
+    }
+
+    this.txtJefe.setVisible(!!this.jefe).setText(this.jefe?.nombre ?? '');
+    if (this.jefe) {
+      const j = this.jefe;
+      g.fillStyle(0x0b0710).fillRect(186, 72, 328, 16);
+      g.fillStyle(j.furioso ? 0xff3a5a : 0xff5fa8).fillRect(190, 76, 320 * Math.max(0, j.vida / j.vidaMax), 8);
+      this.txtJefe.setX(350);
+    }
+  }
+}

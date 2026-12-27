@@ -132,7 +132,7 @@ export class IntroScene extends Phaser.Scene {
     const tactil = esTactil();
     const p = texto(575, tactil ? 'TOCA PARA\nEMPEZAR' : 'PULSA ENTER\nPARA EMPEZAR', 16, '#ffffff');
     this.tweens.add({ targets: p, alpha: 0.15, yoyo: true, repeat: -1, duration: 650, ease: 'Stepped' });
-    texto(908, tactil ? 'DEDO ABAJO: SOLO MOVER\nDEDO ARRIBA: MOVER Y FORJAR\nBOMBA: TOCA LOS MARTILLOS' : 'MOVER: FLECHAS O A-D\nFORJAR: ESPACIO O G  BOMBA: B O H\nP: PAUSA  M: SONIDO\nL: LOGROS  R: RETO DIARIO\n1, 2, 3: PROBAR JEFES', 12, '#ffe9c8')
+    texto(908, tactil ? 'DEDO ABAJO: SOLO MOVER\nDEDO ARRIBA: MOVER Y FORJAR\nBOMBA: TOCA EL MARTILLO' : 'MOVER: FLECHAS O A-D\nFORJAR: ESPACIO O G  BOMBA: B O H\nP: PAUSA  M: SONIDO\nL: LOGROS  R: RETO DIARIO\n1, 2, 3: PROBAR JEFES', 12, '#ffe9c8')
       .setBackgroundColor('#231f2a').setPadding(10, 6, 10, 6);
   }
 

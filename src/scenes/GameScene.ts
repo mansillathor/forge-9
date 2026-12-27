@@ -49,6 +49,7 @@ export class GameScene extends Phaser.Scene {
   private aviso!: Phaser.GameObjects.Text;
   private iconos!: Record<(typeof TEMPORALES)[number], Phaser.GameObjects.Image>;
   private bombasHud: Phaser.GameObjects.Image[] = [];
+  private botonBomba!: Phaser.GameObjects.Image;
   private polvo!: Phaser.GameObjects.Particles.ParticleEmitter;
   private restos!: Phaser.GameObjects.Particles.ParticleEmitter;
   private vapor!: Phaser.GameObjects.Particles.ParticleEmitter;
@@ -551,7 +552,7 @@ export class GameScene extends Phaser.Scene {
     const tactil = esTactil();
     const pistas: Record<number, string> = {
       1: `${tactil ? 'DEDO ARRIBA: MOVER Y FORJAR\nDEDO ABAJO: SOLO MOVER' : 'ESPACIO PARA FORJAR'}\nSI SE APAGAN LOS FUEGOS, PIERDES`,
-      2: `BOMBA: ${tactil ? 'TOCA LOS MARTILLOS' : 'TECLA B'}\nGOLPEA Y PARALIZA A TODOS`,
+      2: `BOMBA: ${tactil ? 'TOCA EL MARTILLO' : 'TECLA B'}\nGOLPEA Y PARALIZA A TODOS`,
       3: 'ESQUIVA LAS ROCAS\nLAS DORADAS DAN MEJORAS',
       4: 'LA COSTRA SE ROMPE AL ROJO\nSI LLENAS EL CALOR, TE BLOQUEAS',
       6: 'LAS VAINAS SUELTAN LARVAS',
@@ -868,9 +869,10 @@ export class GameScene extends Phaser.Scene {
     this.txtCalor = texto(270, 864, 'CALOR', 12, '#ffe9c8').setOrigin(0.5, 0);
     this.halo = this.add.image(270, 918, 'brillo').setTint(0xff8a2a).setScale(2.2, 1).setBlendMode('ADD').setDepth(28).setVisible(false);
     this.pista = texto(270, 640, '', 14, '#ffe9c8').setOrigin(0.5).setBackgroundColor('#1d1420').setPadding(12, 10, 12, 10).setVisible(false);
-    this.txtLogro = texto(270, 130, '', 14, '#ffe06a').setOrigin(0.5).setBackgroundColor('#5a2410').setPadding(12, 10, 12, 10).setDepth(42).setVisible(false);
+    this.txtLogro = texto(270, 172, '', 14, '#ffe06a').setOrigin(0.5).setBackgroundColor('#5a2410').setPadding(12, 10, 12, 10).setDepth(42).setVisible(false);
     this.bombasHud = Array.from({ length: MARTILLAZO.cantidad + PERMANENTES.bomba.max }, () =>
-      this.add.image(BOTON.x, BOTON.y, 'martillo').setAngle(20).setDepth(30));
+      this.add.image(0, 64, 'martillo').setAngle(20).setScale(2 / 3).setDepth(30));
+    this.botonBomba = this.add.image(BOTON.x, BOTON.y, 'martillo').setAngle(20).setDepth(30);
     this.iconos = {
       abanico: this.add.image(0, 0, 'm_abanico'), fuelle: this.add.image(0, 0, 'm_fuelle'), perfora: this.add.image(0, 0, 'm_perfora'),
     };
@@ -896,7 +898,7 @@ export class GameScene extends Phaser.Scene {
     const caliente = this.calor >= this.umbralRojo;
     // Franja de solo mover: dos flechas siguen a Brasa y se encienden al moverse sin forjar
     const mueve = this.controles.soloMueve;
-    const cx = Phaser.Math.Clamp(Math.round(this.brasa.x / 3) * 3, 174, 345 - this.niveles.fuego * 32);
+    const cx = Phaser.Math.Clamp(Math.round(this.brasa.x / 3) * 3, 174, ANCHO - 60);
     this.halo.setVisible(mueve && !this.fin).setPosition(cx, 918);
     g.fillStyle(mueve ? 0xffe06a : 0x6a5a68);
     for (const l of [-1, 1]) for (let f = -4; f <= 4; f++) g.fillRect(cx + l * (39 - Math.abs(f) * 5) - 6, 916 + f * 4, 12, 4);
@@ -909,20 +911,21 @@ export class GameScene extends Phaser.Scene {
     g.fillStyle(0xffffff).fillRect(x + w * this.umbralRojo, y - 4, 3, h + 8); // umbral de puntos dobles
     this.txtCalor.setText(this.bloqueo > 0 ? '¡BLOQUEADO!' : caliente ? 'AL ROJO x2' : 'CALOR');
 
-    // Martillazos: también es el botón táctil
+    // Botón para lanzar la bomba; las que quedan se ven arriba
     g.fillStyle(0x0b0710).fillRect(BOTON.x - 44, BOTON.y - 32, 88, 64);
     g.lineStyle(3, this.bombas ? 0xff7a1a : 0x4a3a48).strokeRect(BOTON.x - 44, BOTON.y - 32, 88, 64);
-    const nb = this.maxBombas, paso = nb > 2 ? 27 : 38;
-    this.bombasHud.forEach((o, i) => o.setVisible(i < nb).setX(BOTON.x + (i - (nb - 1) / 2) * paso).setAlpha(i < this.bombas ? 1 : 0.18));
+    this.botonBomba.setAlpha(this.bombas ? 1 : 0.18);
+    const nb = this.maxBombas;
+    this.bombasHud.forEach((o, i) => o.setVisible(i < nb).setX(ANCHO - 32 - (nb - 1 - i) * 28).setAlpha(i < this.bombas ? 1 : 0.18));
 
     for (let i = 0; i < this.maxVidas; i++) {
-      const vx = ANCHO - 28 - (this.maxVidas - i) * 32 + 8;
+      const vx = 18 + i * 30;
       // Cada vida es un fuego de la forja; al perderla queda solo el rescoldo
       const viva = i < this.vidas;
       const dibujo = viva ? LLAMA[Math.floor(this.time.now / 170 + i) % 2] : RESCOLDO;
       dibujo.forEach((f, fy) => [...f].forEach((v, fx) => {
         if (v === '.') return;
-        g.fillStyle(viva ? [0xfff3b0, 0xffb030, 0xff4a12][Number(v) - 1] : v === '2' ? 0x5a5262 : 0x3a3340).fillRect(vx + fx * 3, 897 + fy * 3, 3, 3);
+        g.fillStyle(viva ? [0xfff3b0, 0xffb030, 0xff4a12][Number(v) - 1] : v === '2' ? 0x5a5262 : 0x3a3340).fillRect(vx + fx * 3, 48 + fy * 3, 3, 3);
       }));
     }
 
@@ -933,17 +936,16 @@ export class GameScene extends Phaser.Scene {
       o.setVisible(t > 0);
       if (t <= 0) continue;
       const ix = 40 + n++ * 54;
-      o.setPosition(ix, 70);
-      g.fillStyle(0x3a2a38).fillRect(ix - 22, 97, 45, 6);
-      g.fillStyle(MEJORAS[k].color).fillRect(ix - 22, 97, 45 * (t / this.duracion(k)), 6);
+      o.setPosition(ix, 114);
+      g.fillStyle(0x3a2a38).fillRect(ix - 22, 141, 45, 6);
+      g.fillStyle(MEJORAS[k].color).fillRect(ix - 22, 141, 45 * (t / this.duracion(k)), 6);
     }
 
     this.txtJefe.setVisible(!!this.jefe).setText(this.jefe?.nombre ?? '');
     if (this.jefe) {
       const j = this.jefe;
-      g.fillStyle(0x0b0710).fillRect(186, 72, 328, 16);
-      g.fillStyle(j.furioso ? 0xff3a5a : 0xff5fa8).fillRect(190, 76, 320 * Math.max(0, j.vida / j.vidaMax), 8);
-      this.txtJefe.setX(350);
+      g.fillStyle(0x0b0710).fillRect(150, 72, 240, 16);
+      g.fillStyle(j.furioso ? 0xff3a5a : 0xff5fa8).fillRect(154, 76, 232 * Math.max(0, j.vida / j.vidaMax), 8);
     }
   }
 }

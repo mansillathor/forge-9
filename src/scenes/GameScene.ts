@@ -3,10 +3,12 @@ import {
   ALTO, ANCHO, BAJAS_POR_MEJORA, COMBO, DANO_COSTRA, ENEMIGOS, esTactil, FORJA, FRANJA, FUENTE, JEFE, JUGADOR, LLUVIA, MARTILLAZO, MEJORAS, OLEADAS, PERMANENTES,
   REDUCIR_MOVIMIENTO, SECTORES, SUELO_Y, type TipoEnemigo, type TipoMejora, type TipoPermanente,
 } from '../config';
+import { Azar } from '../azar';
 import { Boton } from '../boton';
 import { Brasa } from '../brasa';
 import { crearJefe, TIPOS_JEFE, type Acciones, type Disparo, type Jefe, type TipoJefe } from '../boss';
 import { BOTON, Controles } from '../controls';
+import { anotarReto, compartir, diaMes, mejorDe, reglaDe, type Regla } from '../diario';
 import { Eleccion } from '../eleccion';
 import { Estrellas } from '../starfield';
 import { activarAudio, alternarSonido, sfx } from '../audio';
@@ -83,22 +85,32 @@ export class GameScene extends Phaser.Scene {
   // Lo que hay que recordar para los logros
   private cuenta = { jefes: 0, rojas: 0, bloqueos: 0, bombasJefe: 0, danoJefe: 0, danoOleada: 0, desdeInicio: true };
   private txtCombo!: Phaser.GameObjects.Text;
+  private diario: string | null = null; // fecha del reto, o null en la partida normal
+  private regla: Partial<Regla> = {};
+  private azar!: Azar; private desfase = 0;
+  private btnCompartir: Boton | null = null; private dedoCompartir = -1;
   private pausado = false; private fin = false; private finT = 0;
 
   constructor() { super('Juego'); }
 
-  create(datos: { oleada?: number; jefe?: TipoJefe }) {
+  create(datos: { oleada?: number; jefe?: TipoJefe; diario?: string }) {
+    this.diario = datos?.diario ?? null;
+    this.regla = this.diario ? reglaDe(this.diario) : {};
+    this.azar = new Azar(this.diario ?? String(Math.random()));
+    this.desfase = this.diario ? this.azar.de('eventos').between(0, 2) : 0;
+    this.btnCompartir = null; this.dedoCompartir = -1;
     // La escena se reutiliza al reiniciar, así que se restablece todo
     this.racimos = []; this.pendientes = []; this.chispas = []; this.esporas = []; this.capsulas = []; this.bolsa = [];
     this.jefe = null; this.sortearJefes(datos?.jefe); this.tiempos = { abanico: 0, fuelle: 0, perfora: 0 };
     this.escudo = this.pausado = this.fin = false;
     this.vx = this.calor = this.bloqueo = this.recarga = this.invul = this.puntos = this.congelado = this.finT = this.bajas = this.paralisis = 0;
     this.cargando = -1; this.recargaBrotes = 2; this.evento = null; this.lluvia = 0;
-    this.bombas = MARTILLAZO.cantidad; this.vidas = JUGADOR.vidas; this.puesto = -1;
+    this.puesto = -1;
     this.oleada = (datos?.oleada ?? 1) - 1;
     this.espera = 0;
     this.combo = this.comboT = this.comboMax = 0;
-    this.niveles = { fuelles: 0, ancha: 0, rojo: 0, tiempo: 0, bomba: 0, fuego: 0 };
+    this.niveles = { fuelles: 0, ancha: 0, rojo: 0, tiempo: 0, bomba: 0, fuego: 0, ...this.regla.niveles };
+    this.bombas = this.maxBombas; this.vidas = this.maxVidas;
     this.eleccion = null; this.porElegir = 0;
     this.colaLogros = []; this.logroT = 0;
     this.cuenta = { jefes: 0, rojas: 0, bloqueos: 0, bombasJefe: 0, danoJefe: 0, danoOleada: 0, desdeInicio: this.oleada === 0 };
@@ -135,16 +147,29 @@ export class GameScene extends Phaser.Scene {
       if (e.repeat) return;
       if (e.code === 'KeyM') this.mensaje(alternarSonido() ? 'SONIDO: OFF' : 'SONIDO: ON', 700);
       else if ((e.code === 'KeyP' || e.code === 'Escape') && !this.fin) this.pausar(!this.pausado);
+      else if (e.code === 'Escape' && this.puesto < 0) this.salir(); // con marca, antes va el nombre
       else if (this.eleccion && !this.pausado) this.eleccion.tecla(e.code);
       else if (['Enter', 'Space', 'KeyG'].includes(e.code)) this.confirmar();
     });
     this.input.on('pointerdown', (p: Phaser.Input.Pointer) => {
       activarAudio();
+      if (this.btnCompartir?.toca(p)) { this.dedoCompartir = p.id; return; } // se atiende al levantar el dedo
       if (this.btnSalir.toca(p)) this.salir();
       else if (this.btnMenu.toca(p)) this.pausar(true);
       else if (this.pausado) { if (this.btnSeguir.toca(p)) this.pausar(false); } // en pausa solo cuentan los botones
       else if (this.eleccion) this.eleccion.tocar(p);
       else this.confirmar();
+    });
+
+    // Los navegadores solo dejan compartir o copiar al levantar el dedo
+    this.input.on('pointerup', (p: Phaser.Input.Pointer) => {
+      const b = this.btnCompartir;
+      const pulsado = this.dedoCompartir === p.id; // no vale un dedo que ya estaba apoyado al morir
+      this.dedoCompartir = -1;
+      if (!pulsado || !b?.toca(p) || !this.diario) return;
+      void compartir(this.diario, this.puntos, this.oleada, this.comboMax).then(r => {
+        if (r !== 'compartido' && this.btnCompartir === b) this.flotante(270, 780, r === 'copiado' ? 'COPIADO: PEGALO DONDE QUIERAS' : 'NO SE HA PODIDO COPIAR', '#ffe06a', 13, 2500);
+      });
     });
 
     const alPerderFoco = () => { if (!this.fin) this.pausar(true); };
@@ -155,7 +180,8 @@ export class GameScene extends Phaser.Scene {
 
   // Orden distinto en cada partida, sin repetir el primer jefe de la anterior
   private sortearJefes(primero?: TipoJefe) {
-    const resto = Phaser.Utils.Array.Shuffle([...TIPOS_JEFE]);
+    const resto = this.azar.barajar('jefes', TIPOS_JEFE);
+    if (this.diario) { this.ordenJefes = resto; return; }
     const p = primero ?? resto.find(t => t !== ultimoPrimero)!;
     this.ordenJefes = [p, ...resto.filter(t => t !== p)];
     ultimoPrimero = p;
@@ -173,13 +199,14 @@ export class GameScene extends Phaser.Scene {
     if (this.pausado) this.pausar(false);
     else if (this.fin && this.finT > 0.8) {
       if (this.puesto >= 0) this.scene.start('Record', { puesto: this.puesto });
-      else this.scene.restart({ oleada: 1 });
+      else this.scene.restart({ oleada: 1, diario: this.diario ?? undefined });
     }
   }
 
   // Vuelve al título; si la puntuación entra en la tabla, antes pide las tres letras
   private salir() {
-    const puesto = this.fin ? -1 : anotar(this.puntos);
+    if (this.diario && !this.fin && this.puntos > 0) anotarReto(this.diario, this.puntos, this.oleada);
+    const puesto = this.fin || this.diario ? -1 : anotar(this.puntos);
     if (puesto >= 0) this.scene.start('Record', { puesto }); else this.scene.start('Intro');
   }
 
@@ -273,8 +300,8 @@ export class GameScene extends Phaser.Scene {
   // ---------- Combos y mejoras permanentes ----------
   private get multiplicador() { return 1 + COMBO.niveles.filter(n => this.combo >= n).length; }
   private get umbralRojo() { return FORJA.alRojo - this.niveles.rojo * PERMANENTES.rojo.valor; }
-  private get maxBombas() { return MARTILLAZO.cantidad + this.niveles.bomba; }
-  private get maxVidas() { return JUGADOR.vidas + this.niveles.fuego; }
+  private get maxBombas() { return (this.regla.bombas ?? MARTILLAZO.cantidad) + this.niveles.bomba; }
+  private get maxVidas() { return (this.regla.vidas ?? JUGADOR.vidas) + this.niveles.fuego; }
   private duracion(t: (typeof TEMPORALES)[number]) { return MEJORAS[t].dura * (1 + this.niveles.tiempo * PERMANENTES.tiempo.valor); }
 
   private sumarCombo() {
@@ -298,12 +325,14 @@ export class GameScene extends Phaser.Scene {
 
   /** Devuelve false si ya no quedan mejoras por ofrecer */
   private ofrecerMejora(): boolean {
-    const libres = (Object.keys(PERMANENTES) as TipoPermanente[]).filter(t => this.niveles[t] < PERMANENTES[t].max);
+    // Se baraja la lista completa y luego se filtra: en el reto, el orden no depende de lo ya elegido
+    const libres = this.azar.barajar(`mejora ${this.oleada}`, Object.keys(PERMANENTES) as TipoPermanente[])
+      .filter(t => this.niveles[t] < PERMANENTES[t].max && !(t === 'bomba' && this.regla.bombas === 0));
     if (!libres.length) return false;
     this.tweens.killTweensOf(this.aviso);
     this.aviso.setText('');
     this.pista.setVisible(false);
-    this.eleccion = new Eleccion(this, Phaser.Utils.Array.Shuffle(libres).slice(0, 3), this.niveles, t => {
+    this.eleccion = new Eleccion(this, libres.slice(0, 3), this.niveles, t => {
       this.eleccion = null;
       this.niveles[t]++;
       if (t === 'bomba') this.bombas++;
@@ -319,7 +348,7 @@ export class GameScene extends Phaser.Scene {
   // ---------- Jugador y forja ----------
   private moverJugador(dt: number) {
     const b = this.brasa;
-    const objetivo = this.controles.eje(b.x) * JUGADOR.velMax;
+    const objetivo = this.controles.eje(b.x) * JUGADOR.velMax * (this.regla.velocidad ?? 1);
     this.vx += (objetivo - this.vx) * Math.min(1, JUGADOR.aceleracion * dt);
     b.x = Phaser.Math.Clamp(b.x + this.vx * dt, JUGADOR.margen, ANCHO - JUGADOR.margen);
 
@@ -354,7 +383,7 @@ export class GameScene extends Phaser.Scene {
       this.chispas.push({ o, roja, perfora, vx, vy: -FORJA.velocidad, tocados: new Set() });
     }
     this.recarga = FORJA.cadencia;
-    this.calor += FORJA.calorPorGolpe * (this.tiempos.fuelle > 0 ? 0.35 : 1);
+    this.calor += FORJA.calorPorGolpe * (this.regla.calor ?? 1) * (this.tiempos.fuelle > 0 ? 0.35 : 1);
     this.polvo.explode(7, x, y + 6);
     sfx.yunque(this.calor);
     if (this.calor >= 1) {
@@ -434,7 +463,7 @@ export class GameScene extends Phaser.Scene {
 
   // ---------- Mejoras ----------
   private soltarMejora(x: number, y: number) {
-    if (!this.bolsa.length) this.bolsa = Phaser.Utils.Array.Shuffle(['abanico', 'fuelle', 'perfora', 'temple', 'martillo'] as TipoMejora[]);
+    if (!this.bolsa.length) this.bolsa = this.azar.barajar('bolsa', ['abanico', 'fuelle', 'perfora', 'temple', 'martillo'] as const);
     let tipo = this.bolsa.pop()!;
     // No ofrece algo que ya está al máximo
     if ((tipo === 'martillo' && this.bombas >= this.maxBombas) || (tipo === 'temple' && this.escudo)) tipo = 'abanico';
@@ -490,7 +519,7 @@ export class GameScene extends Phaser.Scene {
     if (this.oleada >= 6 && this.cuenta.desdeInicio && !this.cuenta.bloqueos) this.logro('fria');
     if (this.oleada >= 10) this.logro('veterano');
     if (this.oleada >= 20) this.logro('leyenda');
-    this.evento = eventoDe(this.oleada);
+    this.evento = eventoDe(this.oleada, this.desfase);
     this.tweens.add({ targets: this.sombra, fillAlpha: this.evento === 'apagon' ? 0.75 : 0, duration: 600 });
     if (this.oleada % JEFE.cada === 0) {
       const n = this.oleada / JEFE.cada;
@@ -502,7 +531,7 @@ export class GameScene extends Phaser.Scene {
       this.ponerMusica();
       return;
     }
-    this.pendientes = planOleada(this.oleada);
+    this.pendientes = planOleada(this.oleada, this.evento, this.azar, !!this.diario);
     this.espera = 1.4;
     this.ponerMusica();
     if (this.evento === 'lluvia') {
@@ -510,6 +539,7 @@ export class GameScene extends Phaser.Scene {
       this.mensaje('LLUVIA\nDE ESCORIA', 1600);
     } else if (this.evento === 'apagon') this.mensaje('APAGON', 1600);
     else if (this.evento === 'enjambre') this.mensaje('ENJAMBRE', 1600);
+    else if (this.oleada === 1 && this.diario) this.mensaje(`RETO DIARIO\n\n${this.regla.nombre}`, 1800);
     else if (this.oleada % JEFE.cada === 1) this.mensaje(`OLEADA ${this.oleada}\n\n${this.cambiarSector()}`, 1800);
     else this.mensaje(`OLEADA ${this.oleada}`);
     if (this.oleada > 1) sfx.oleada();
@@ -527,6 +557,8 @@ export class GameScene extends Phaser.Scene {
       6: 'LAS VAINAS SUELTAN LARVAS',
       8: 'TUS CHISPAS DAN LUZ',
     };
+    // En el reto, los eventos y las bombas pueden no coincidir con la explicación
+    if ((this.oleada === 2 && !this.maxBombas) || (this.oleada === 3 && this.evento !== 'lluvia') || (this.oleada === 8 && this.evento !== 'apagon')) return;
     if (pistas[this.oleada]) this.mostrarPista(this.oleada, pistas[this.oleada]);
   }
 
@@ -554,8 +586,9 @@ export class GameScene extends Phaser.Scene {
     if ((this.gota -= dt) > 0) return;
     this.gota = Math.max(LLUVIA.cadaMin, LLUVIA.cada - this.oleada * 0.022);
     const mena = ++this.gotas % LLUVIA.menaCada === 5;
-    const x = !mena && this.gotas % 5 === 0 ? this.brasa.x : Phaser.Math.Between(30, ANCHO - 30);
-    this.soltarLibre(mena ? 'mena' : 'escoria', x, -40, Phaser.Math.Between(-35, 35), LLUVIA.vel * (0.85 + Math.random() * 0.4) + this.oleada * 6, 0);
+    const s = this.azar.de(`lluvia ${this.oleada}`), azarX = s.between(30, ANCHO - 30), vx = s.between(-35, 35), vel = s.realInRange(0.85, 1.25);
+    const x = !mena && this.gotas % 5 === 0 ? this.brasa.x : azarX;
+    this.soltarLibre(mena ? 'mena' : 'escoria', x, -40, vx, LLUVIA.vel * vel + this.oleada * 6, 0);
   }
 
   // Enemigo suelto, sin racimo
@@ -666,7 +699,7 @@ export class GameScene extends Phaser.Scene {
     this.jefe!.destruir();
     this.jefe = null;
     this.sumarCombo();
-    const pts = JEFE.puntos * this.multiplicador;
+    const pts = JEFE.puntos * this.multiplicador * (this.regla.puntos ?? 1);
     this.puntos += pts;
     this.porElegir = 1.2; // lo justo para ver la explosión
     // Lo que quede en pantalla cae con el jefe, para que nada retrase la elección
@@ -676,7 +709,7 @@ export class GameScene extends Phaser.Scene {
     vibrar('jefe');
     this.logro('primero');
     if (++this.cuenta.jefes >= 3) this.logro('trio');
-    if (!this.cuenta.bombasJefe) this.logro('martillo');
+    if (!this.cuenta.bombasJefe && this.maxBombas) this.logro('martillo');
     if (!this.cuenta.danoJefe) this.logro('intacto');
     for (const s of this.esporas) s.o.destroy();
     this.esporas = [];
@@ -689,7 +722,7 @@ export class GameScene extends Phaser.Scene {
       });
     }
     this.flotante(x, y, `+${pts}`, '#ffe06a', 24, 1500);
-    this.mensaje('JEFE DESTRUIDO\n\n+1 FUEGO  +1 BOMBA', 2000);
+    this.mensaje(`JEFE DESTRUIDO\n\n+1 FUEGO${this.maxBombas ? '  +1 BOMBA' : ''}`, 2000);
     this.soltarMejora(x, y);
     this.espera = 3;
   }
@@ -762,7 +795,7 @@ export class GameScene extends Phaser.Scene {
     const { x, y } = e.o;
     this.sumarCombo();
     if (roja && ++this.cuenta.rojas >= 100) this.logro('rojo');
-    const pts = ENEMIGOS[e.tipo].puntos * (roja ? 2 : 1) * this.multiplicador;
+    const pts = ENEMIGOS[e.tipo].puntos * (roja ? 2 : 1) * this.multiplicador * (this.regla.puntos ?? 1);
     this.puntos += pts;
     this.restos.explode(e.tipo === 'saco' ? 28 : 12, x, y);
     e.o.destroy();
@@ -772,7 +805,7 @@ export class GameScene extends Phaser.Scene {
     if (e.tipo === 'vaina') for (const l of [-1, 0, 1]) this.soltarLibre('larva', x + l * 16, y, l * 70, 135 + this.oleada * 4, 120);
     if (e.tipo === 'mena') { this.soltarMejora(x, y); return; }
     this.bajas += e.tipo === 'larva' || e.tipo === 'escoria' ? 0.4 : 1;
-    if (this.bajas >= BAJAS_POR_MEJORA) { this.bajas = Phaser.Math.Between(-4, 4); this.soltarMejora(x, y); }
+    if (this.bajas >= BAJAS_POR_MEJORA / (this.regla.mejoras ?? 1)) { this.bajas = this.azar.de('bajas').between(-4, 4); this.soltarMejora(x, y); }
   }
 
   private flotante(x: number, y: number, t: string, color: string, tam: number, ms: number) {
@@ -801,21 +834,24 @@ export class GameScene extends Phaser.Scene {
 
   private terminar() {
     this.fin = true;
-    this.puesto = anotar(this.puntos); // se guarda ya, por si se cierra sin poner el nombre
+    const recordReto = !!this.diario && anotarReto(this.diario, this.puntos, this.oleada);
+    this.puesto = this.diario ? -1 : anotar(this.puntos); // se guarda ya, por si se cierra sin poner el nombre
     const entra = this.puesto >= 0;
     musica.parar();
     sfx.fin();
     this.polvo.explode(50, this.brasa.x, this.brasa.y);
     this.brasa.setVisible(false); this.brillo.setVisible(false); this.cupula.setVisible(false);
     this.pintarHud();
+    this.pista.setVisible(false);
     this.tweens.killTweensOf(this.aviso);
     this.add.rectangle(270, 400, ANCHO, 330, 0x1d1420, 0.94).setDepth(39);
     this.add.rectangle(270, 236, ANCHO, 4, 0xff7a1a).setDepth(39);
     this.add.rectangle(270, 564, ANCHO, 4, 0xff7a1a).setDepth(39);
     this.aviso.setPosition(270, 400).setAlpha(1).setScale(1).setFontSize(20)
-      .setText(`LA FORJA SE APAGA\n\n${this.puntos} PUNTOS\nCOMBO MAXIMO: ${this.comboMax}\n${this.puesto === 0 ? '¡NUEVA MARCA!' : entra ? `PUESTO ${this.puesto + 1}` : `MEJOR: ${mejor()}`}\n\nENTER O TOCA\n${entra ? 'PARA TU NOMBRE' : 'PARA REPETIR'}`);
+      .setText(`${this.diario ? `RETO DEL ${diaMes(this.diario)}` : 'LA FORJA SE APAGA'}\n\n${this.puntos} PUNTOS\nCOMBO MAXIMO: ${this.comboMax}\n${this.diario ? (recordReto ? '¡TU MEJOR DE HOY!' : `MEJOR DE HOY: ${mejorDe(this.diario)}`) : this.puesto === 0 ? '¡NUEVA MARCA!' : entra ? `PUESTO ${this.puesto + 1}` : `MEJOR: ${mejor()}`}\n\nENTER O TOCA\n${entra ? 'PARA TU NOMBRE' : 'PARA REPETIR'}`);
     this.btnMenu.ver(false);
     this.btnSalir.ver(!entra);
+    if (this.diario) this.btnCompartir = new Boton(this, 270, 700, 340, 60, 'COMPARTIR', 16, 41);
   }
 
   private temblor(ms: number, f: number) { if (!REDUCIR_MOVIMIENTO) this.cameras.main.shake(ms, f); }

@@ -1,3 +1,4 @@
+import type { Azar } from './azar';
 import type { TipoEnemigo } from './config';
 
 /**
@@ -14,8 +15,9 @@ const r = (forma: Forma, tipos: TipoEnemigo[], giro = 1, x = 270): PlanRacimo =>
 const EVENTOS: Evento[] = ['lluvia', 'apagon', 'enjambre'];
 
 // Oleada 3: lluvia, 7: enjambre, 8: apagón, y después van rotando
-export function eventoDe(n: number): Evento | null {
-  const vuelta = Math.floor(n / 5);
+// "desfase" cambia por cuál se empieza: 0 en la partida normal, según el día en el reto
+export function eventoDe(n: number, desfase = 0): Evento | null {
+  const vuelta = Math.floor(n / 5) + desfase;
   if (n % 5 === 3) return EVENTOS[vuelta % 3];
   if (n % 5 === 2 && n > 5) return EVENTOS[(vuelta + 1) % 3];
   return null;
@@ -39,19 +41,17 @@ const MOLDES: ((n: number) => PlanRacimo)[] = [
   () => r('caracol', rep('larva', 12)),
 ];
 
-function barajar<T>(l: T[]): T[] {
-  const a = [...l];
-  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
-  return a;
-}
-
-export function planOleada(n: number): PlanRacimo[] {
-  const ev = eventoDe(n);
+export function planOleada(n: number, ev: Evento | null, azar: Azar, variar: boolean): PlanRacimo[] {
   if (ev === 'lluvia') return []; // la escoria la genera la escena
   if (ev === 'enjambre') return [1, -1, 1, -1, 1].map((g, i) => r('caracol', rep('larva', 11 + (i % 2) * 2), g, 270 - g * 70));
   if (ev === 'apagon') return [r('cadena', rep('brote', 7)), r('cortina', ['brote', 'saco', 'brote', 'saco', 'brote']), r('helice', rep('brote', 10), -1)];
-  if (FIJAS[n]) return FIJAS[n]();
-  return barajar(MOLDES).slice(0, Math.min(MOLDES.length, 3 + Math.floor(n / 5))).map(f => f(n));
+  if (FIJAS[n]) {
+    if (!variar) return FIJAS[n]();
+    // Reto diario: los mismos racimos en otro orden, girando al revés o más a un lado
+    const s = azar.de(`variar ${n}`);
+    return azar.barajar(`orden ${n}`, FIJAS[n]()).map(p => ({ ...p, giro: s.pick([1, -1]), x: p.forma === 'anillo' ? s.between(200, 340) : p.x }));
+  }
+  return azar.barajar(`oleada ${n}`, MOLDES).slice(0, Math.min(MOLDES.length, 3 + Math.floor(n / 5))).map(f => f(n));
 }
 
 // Posición del miembro i de un racimo cuyo centro ha bajado hasta "bajada"

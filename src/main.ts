@@ -6,6 +6,7 @@ import { IntroScene } from './scenes/IntroScene';
 import { GameScene } from './scenes/GameScene';
 import { LogrosScene } from './scenes/LogrosScene';
 import { RecordScene } from './scenes/RecordScene';
+import { RetoScene } from './scenes/RetoScene';
 
 // Genera todos los gráficos por código y pasa a la intro
 class BootScene extends Phaser.Scene {
@@ -28,7 +29,7 @@ async function arrancar() {
     backgroundColor: '#0b0710',
     antialias: false,
     scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
-    scene: [BootScene, IntroScene, GameScene, RecordScene, LogrosScene],
+    scene: [BootScene, IntroScene, GameScene, RecordScene, LogrosScene, RetoScene],
   });
   // Solo en desarrollo: acceso desde la consola para depurar
   if (import.meta.env.DEV) (window as unknown as { juego: Phaser.Game }).juego = juego;

@@ -24,6 +24,7 @@ export class IntroScene extends Phaser.Scene {
   private brasa: Brasa | null = null;
   private ritmo = 0;
   private btnLogros: Boton | null = null;
+  private btnReto: Boton | null = null;
   private finales: (() => void)[] = []; // colocan cada letra en su sitio al saltar la intro
   private chispas!: Phaser.GameObjects.Particles.ParticleEmitter;
 
@@ -35,7 +36,7 @@ export class IntroScene extends Phaser.Scene {
     this.lista = false;
     this.finales = [];
     this.brasa = null;
-    this.btnLogros = null;
+    this.btnLogros = this.btnReto = null;
     this.estrellas = new Estrellas(this);
     this.estrellas.velocidad = REDUCIR_MOVIMIENTO ? 1 : 9;
 
@@ -76,13 +77,18 @@ export class IntroScene extends Phaser.Scene {
       if (!this.lista) this.saltar();
       else { this.lista = false; sfx.oleada(); this.scene.start('Juego', { oleada: jefe ? JEFE.cada : 1, jefe }); }
     };
-    const verLogros = () => { this.lista = false; activarAudio(); sfx.rebote(); this.scene.start('Logros'); };
-    this.input.on('pointerdown', (p: Phaser.Input.Pointer) => { if (this.lista && this.btnLogros?.toca(p)) verLogros(); else pulsar(); });
+    const abrir = (escena: 'Logros' | 'Reto') => { this.lista = false; activarAudio(); sfx.rebote(); this.scene.start(escena); };
+    this.input.on('pointerdown', (p: Phaser.Input.Pointer) => {
+      if (this.lista && this.btnLogros?.toca(p)) abrir('Logros');
+      else if (this.lista && this.btnReto?.toca(p)) abrir('Reto');
+      else pulsar();
+    });
     this.input.keyboard?.addCapture('SPACE,UP,DOWN');
     this.input.keyboard?.on('keydown', (e: KeyboardEvent) => {
       if (e.repeat) return;
       if (['Enter', 'Space', 'KeyG'].includes(e.code)) pulsar();
-      if (e.code === 'KeyL' && this.lista) verLogros();
+      if (e.code === 'KeyL' && this.lista) abrir('Logros');
+      if (e.code === 'KeyR' && this.lista) abrir('Reto');
       const n = /^(?:Digit|Numpad)([123])$/.exec(e.code); // atajo de prueba: directo a un jefe
       if (n && this.lista) pulsar(TIPOS_JEFE[Number(n[1]) - 1]);
     });
@@ -110,7 +116,8 @@ export class IntroScene extends Phaser.Scene {
     texto(500, 'DEFIENDE LA FORJA', 16, '#ffc58a');
     const m = tabla()[0];
     if (m) texto(36, `RECORD: ${m.nombre} ${String(m.puntos).padStart(6, '0')}`, 14, '#ffe06a');
-    this.btnLogros = new Boton(this, 270, 88, 220, 40, `LOGROS ${totalLogros()}/${TODOS.length}`, 13, 8);
+    this.btnLogros = new Boton(this, 152, 88, 212, 40, `LOGROS ${totalLogros()}/${TODOS.length}`, 13, 8);
+    this.btnReto = new Boton(this, 388, 88, 212, 40, 'RETO DIARIO', 13, 8);
 
     // Estampa: Brasa frente a la Espora, sobre el tejado de la fundición
     this.add.image(270, ALTO, 'fundicion').setOrigin(0.5, 1).setDepth(2);
@@ -125,7 +132,7 @@ export class IntroScene extends Phaser.Scene {
     const tactil = esTactil();
     const p = texto(575, tactil ? 'TOCA PARA\nEMPEZAR' : 'PULSA ENTER\nPARA EMPEZAR', 16, '#ffffff');
     this.tweens.add({ targets: p, alpha: 0.15, yoyo: true, repeat: -1, duration: 650, ease: 'Stepped' });
-    texto(908, tactil ? 'DEDO ABAJO: SOLO MOVER\nDEDO ARRIBA: MOVER Y FORJAR\nBOMBA: TOCA LOS MARTILLOS' : 'MOVER: FLECHAS O A-D\nFORJAR: ESPACIO O G\nBOMBA: B O H\nP: PAUSA  M: SONIDO  L: LOGROS\n1, 2, 3: PROBAR JEFES', 12, '#ffe9c8')
+    texto(908, tactil ? 'DEDO ABAJO: SOLO MOVER\nDEDO ARRIBA: MOVER Y FORJAR\nBOMBA: TOCA LOS MARTILLOS' : 'MOVER: FLECHAS O A-D\nFORJAR: ESPACIO O G  BOMBA: B O H\nP: PAUSA  M: SONIDO\nL: LOGROS  R: RETO DIARIO\n1, 2, 3: PROBAR JEFES', 12, '#ffe9c8')
       .setBackgroundColor('#231f2a').setPadding(10, 6, 10, 6);
   }
 

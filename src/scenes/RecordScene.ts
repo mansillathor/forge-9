@@ -53,7 +53,7 @@ export class RecordScene extends Phaser.Scene {
     this.edicion.push(...this.textos);
     this.btnGuardar = new Boton(this, 270, 660, 340, 64, 'GUARDAR', 16, 4);
     this.btnRepetir = new Boton(this, 270, 640, 340, 64, 'JUGAR OTRA VEZ', 16, 4, false);
-    this.btnSalir = new Boton(this, 270, 740, 340, 64, 'SALIR DEL JUEGO', 16, 4, false);
+    this.btnSalir = new Boton(this, 270, 740, 340, 64, 'SALIR AL MENU', 16, 4, false);
     this.pintar();
 
     this.input.on('pointerdown', (p: Phaser.Input.Pointer) => this.tocar(p));

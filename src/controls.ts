@@ -3,7 +3,7 @@ import { esTactil, FRANJA } from './config';
 
 // Botón de martillazo (coordenadas del juego). En táctil va a la esquina para dejar libre la franja
 const BOTON = { x: 312, y: 906, r: 50 };
-const BOTON_TACTIL = { x: 58, y: 914, r: 50 };
+const BOTON_TACTIL = { x: 62, y: 912, r: 50 };
 
 /**
  * Único punto de entrada de los controles. El juego solo lee "eje" (-1 a 1),

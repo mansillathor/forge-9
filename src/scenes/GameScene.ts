@@ -66,7 +66,7 @@ export class GameScene extends Phaser.Scene {
   private nubes: Phaser.GameObjects.Image[] = [];
   private sombra!: Phaser.GameObjects.Rectangle;
   private pista!: Phaser.GameObjects.Text;
-  private txtFranja!: Phaser.GameObjects.Text;
+  private halo!: Phaser.GameObjects.Image; // luz bajo Brasa con el dedo en la franja
   private btnMenu!: Boton; private btnSeguir!: Boton; private btnSalir!: Boton;
   private panelPausa!: Phaser.GameObjects.Rectangle;
   private vx = 0; private calor = 0; private bloqueo = 0; private recarga = 0;
@@ -712,9 +712,9 @@ export class GameScene extends Phaser.Scene {
     this.txtJefe = texto(270, 52, 'LA MATRIZ', 13, '#ff9ac8').setOrigin(0.5, 0);
     this.barra = this.add.graphics().setDepth(29);
     const { tactil, boton } = this.controles;
-    this.txtCalor = texto(tactil ? 14 : 28, tactil ? 860 : 878, 'CALOR', 14, '#ffe9c8');
+    this.txtCalor = texto(tactil ? 270 : 28, tactil ? 864 : 878, 'CALOR', tactil ? 12 : 14, '#ffe9c8').setOrigin(tactil ? 0.5 : 0, 0);
     texto(ANCHO - 28, 878, 'FORJA', 14, '#ffe9c8').setOrigin(1, 0).setVisible(!tactil);
-    this.txtFranja = texto(320, 922, 'SOLO MOVER', 14, '#5fd8ff').setOrigin(0.5).setVisible(tactil);
+    this.halo = this.add.image(270, 918, 'brillo').setTint(0xff8a2a).setScale(2.2, 1).setBlendMode('ADD').setDepth(28).setVisible(false);
     this.pista = texto(270, 640, '', 14, '#ffe9c8').setOrigin(0.5).setBackgroundColor('#1d1420').setPadding(12, 10, 12, 10).setVisible(false);
     this.bombasHud = Array.from({ length: MARTILLAZO.cantidad }, (_, i) =>
       this.add.image(boton.x - 19 + i * 38, boton.y, 'martillo').setAngle(20).setDepth(30));
@@ -726,7 +726,7 @@ export class GameScene extends Phaser.Scene {
     this.panelPausa = this.add.rectangle(270, 465, ANCHO, 430, 0x1d1420, 0.94).setDepth(39).setVisible(false);
     this.btnMenu = new Boton(this, 270, 27, 84, 34, 'MENU', 13, 31);
     this.btnSeguir = new Boton(this, 270, 460, 340, 60, 'SEGUIR', 16, 41, false);
-    this.btnSalir = new Boton(this, 270, 620, 340, 60, 'SALIR DEL JUEGO', 16, 41, false);
+    this.btnSalir = new Boton(this, 270, 620, 340, 60, 'SALIR AL MENU', 16, 41, false);
   }
 
   private pintarHud() {
@@ -736,15 +736,18 @@ export class GameScene extends Phaser.Scene {
     const caliente = this.calor >= FORJA.alRojo;
     const { tactil, boton } = this.controles;
     if (tactil) {
-      // Franja de solo mover: se ilumina con el dedo dentro
+      // Franja de solo mover: dos flechas siguen a Brasa y se encienden con el dedo dentro
       const dentro = this.controles.enFranja;
-      g.fillStyle(dentro ? 0x5fd8ff : 0x0b0710, dentro ? 0.22 : 0.35).fillRect(0, FRANJA.y, ANCHO, ALTO - FRANJA.y);
-      this.txtFranja.setAlpha(dentro ? 1 : 0.5);
+      const cx = Phaser.Math.Clamp(Math.round(this.brasa.x / 3) * 3, 174, 345);
+      this.halo.setVisible(dentro && !this.fin).setPosition(cx, 918);
+      g.fillStyle(dentro ? 0xffe06a : 0x6a5a68);
+      for (const l of [-1, 1]) for (let f = -4; f <= 4; f++) g.fillRect(cx + l * (39 - Math.abs(f) * 5) - 6, 916 + f * 4, 12, 4);
     }
     // En táctil, la barra de calor es el borde de la franja: el dedo no la tapa
-    const [x, y, w, h] = tactil ? [0, FRANJA.y + 4, ANCHO, 12] : [28, 904, 200, 20];
+    const [x, y, w, h] = tactil ? [12, FRANJA.y + 6, ANCHO - 24, 12] : [28, 904, 200, 20];
     g.fillStyle(0x0b0710).fillRect(x - 4, y - 4, w + 8, h + 8);
     g.fillStyle(this.bloqueo > 0 ? 0x8a8090 : this.tiempos.fuelle > 0 ? 0x5fd8ff : caliente ? 0xff4a12 : 0xffb030).fillRect(x, y, w * Math.min(1, this.calor), h);
+    if (tactil) { g.fillStyle(0x0b0710); for (let i = 1; i < 43; i++) g.fillRect(x + i * 12 - 1, y, 2, h); } // tramos, como un termómetro
     g.fillStyle(0xffffff).fillRect(x + w * FORJA.alRojo, y - 4, 3, h + 8); // umbral de puntos dobles
     this.txtCalor.setText(this.bloqueo > 0 ? '¡BLOQUEADO!' : caliente ? 'AL ROJO x2' : 'CALOR');
 
@@ -753,7 +756,7 @@ export class GameScene extends Phaser.Scene {
     g.lineStyle(3, this.bombas ? 0xff7a1a : 0x4a3a48).strokeRect(boton.x - 44, boton.y - 32, 88, 64);
     this.bombasHud.forEach((o, i) => o.setAlpha(i < this.bombas ? 1 : 0.18));
 
-    const yVidas = tactil ? 860 : 900;
+    const yVidas = tactil ? 897 : 900;
     for (let i = 0; i < JUGADOR.vidas; i++) {
       const vx = ANCHO - 28 - (JUGADOR.vidas - i) * 32 + 8;
       // Cada vida es un fuego de la forja; al perderla queda solo el rescoldo

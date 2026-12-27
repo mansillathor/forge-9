@@ -11,6 +11,8 @@ import { Eleccion } from '../eleccion';
 import { Estrellas } from '../starfield';
 import { activarAudio, alternarSonido, sfx } from '../audio';
 import { musica } from '../music';
+import { ganarLogro, LOGROS, type Logro } from '../logros';
+import { vibrar } from '../vibrar';
 import { anotar, mejor } from '../records';
 import { eventoDe, planOleada, posicion, type Evento, type PlanRacimo } from '../waves';
 
@@ -75,7 +77,11 @@ export class GameScene extends Phaser.Scene {
   private oleada = 0; private espera = 0; private congelado = 0;
   private combo = 0; private comboT = 0; private comboMax = 0;
   private niveles!: Record<TipoPermanente, number>;
-  private eleccion: Eleccion | null = null; private porElegir = false;
+  private eleccion: Eleccion | null = null; private porElegir = 0; // segundos hasta ofrecer la mejora; 0 si no toca
+  private txtLogro!: Phaser.GameObjects.Text;
+  private colaLogros: Logro[] = []; private logroT = 0;
+  // Lo que hay que recordar para los logros
+  private cuenta = { jefes: 0, rojas: 0, bloqueos: 0, bombasJefe: 0, danoJefe: 0, danoOleada: 0, desdeInicio: true };
   private txtCombo!: Phaser.GameObjects.Text;
   private pausado = false; private fin = false; private finT = 0;
 
@@ -93,7 +99,9 @@ export class GameScene extends Phaser.Scene {
     this.espera = 0;
     this.combo = this.comboT = this.comboMax = 0;
     this.niveles = { fuelles: 0, ancha: 0, rojo: 0, tiempo: 0, bomba: 0, fuego: 0 };
-    this.eleccion = null; this.porElegir = false;
+    this.eleccion = null; this.porElegir = 0;
+    this.colaLogros = []; this.logroT = 0;
+    this.cuenta = { jefes: 0, rojas: 0, bloqueos: 0, bombasJefe: 0, danoJefe: 0, danoOleada: 0, desdeInicio: this.oleada === 0 };
 
     this.estrellas = new Estrellas(this);
     this.nubes = [[90, 260, 6, 5], [470, 520, 7, 6], [240, 60, 8, 4]].map(([x, y, sx, sy]) =>
@@ -200,6 +208,7 @@ export class GameScene extends Phaser.Scene {
   update(_t: number, ms: number) {
     const dt = Math.min(ms, 50) / 1000;
     if (this.pausado) return;
+    this.mostrarLogros(dt);
     if (this.fin) { this.estrellas.update(dt); this.finT += dt; return; }
     if (this.eleccion) {
       this.estrellas.update(dt);
@@ -213,6 +222,7 @@ export class GameScene extends Phaser.Scene {
 
     if (this.controles.martillazo() && this.bombas > 0 && this.cargando < 0 && this.paralisis <= 0 && (!this.jefe || this.jefe.enEscena)) {
       this.bombas--; this.cargando = 0; sfx.carga();
+      this.cuenta.bombasJefe++;
     }
     if (this.cargando >= 0) {
       // Todo se detiene mientras Brasa levanta el martillo
@@ -223,6 +233,8 @@ export class GameScene extends Phaser.Scene {
       this.pintarHud();
       return;
     }
+
+    if (this.porElegir > 0 && (this.porElegir -= dt) <= 0) { this.porElegir = 0; if (this.ofrecerMejora()) return; }
 
     this.estrellas.update(this.paralisis > 0 ? dt * 0.1 : dt);
     this.moverJugador(dt);
@@ -244,6 +256,20 @@ export class GameScene extends Phaser.Scene {
     this.pintarHud();
   }
 
+  // ---------- Logros ----------
+  private logro(l: Logro) { if (ganarLogro(l)) this.colaLogros.push(l); }
+
+  // Si se consiguen varios a la vez, se anuncian de uno en uno
+  private mostrarLogros(dt: number) {
+    if (this.logroT > 0 && (this.logroT -= dt) > 0) return;
+    const l = this.colaLogros.shift();
+    this.txtLogro.setVisible(!!l);
+    if (!l) return;
+    this.txtLogro.setText(`LOGRO: ${LOGROS[l].nombre}`);
+    this.logroT = 2.4;
+    sfx.mejora();
+  }
+
   // ---------- Combos y mejoras permanentes ----------
   private get multiplicador() { return 1 + COMBO.niveles.filter(n => this.combo >= n).length; }
   private get umbralRojo() { return FORJA.alRojo - this.niveles.rojo * PERMANENTES.rojo.valor; }
@@ -256,6 +282,8 @@ export class GameScene extends Phaser.Scene {
     this.combo++;
     this.comboT = COMBO.tiempo;
     this.comboMax = Math.max(this.comboMax, this.combo);
+    if (this.combo >= 20) this.logro('cadena');
+    if (this.combo >= 60) this.logro('eterna');
     if (this.multiplicador > antes) {
       this.flotante(this.brasa.x, this.brasa.y - 90, `COMBO x${this.multiplicador}`, '#ffe06a', 18, 1100);
       sfx.listo();
@@ -331,6 +359,7 @@ export class GameScene extends Phaser.Scene {
     sfx.yunque(this.calor);
     if (this.calor >= 1) {
       this.calor = 1; this.bloqueo = FORJA.bloqueo;
+      this.cuenta.bloqueos++; vibrar('bloqueo');
       sfx.sobrecarga(); this.vapor.explode(14, x, y); this.temblor(120, 0.004);
     }
   }
@@ -342,7 +371,8 @@ export class GameScene extends Phaser.Scene {
     this.paralisis = MARTILLAZO.paralisis;
     this.recarga = 0.4; this.calor = 0; this.bloqueo = 0; // el golpe también descarga el calor
     this.invul = Math.max(this.invul, 0.6);
-    sfx.martillazo();
+    sfx.martillazo(); vibrar('bomba');
+    let rotos = 0;
     this.temblor(420, 0.02);
     if (!REDUCIR_MOVIMIENTO) this.cameras.main.flash(200, 255, 200, 120);
     this.polvo.explode(60, x, y);
@@ -357,11 +387,12 @@ export class GameScene extends Phaser.Scene {
       for (const e of r.miembros) {
         if (e.o.y < -10) continue; // fuera de pantalla no afecta
         e.vida -= MARTILLAZO.dano;
-        if (e.vida <= 0) this.destruir(e, false);
+        if (e.vida <= 0) { this.destruir(e, false); rotos++; }
       }
       r.miembros = r.miembros.filter(e => e.viva);
     }
     this.racimos = this.racimos.filter(r => r.miembros.length);
+    if (rotos >= 8) this.logro('bombazo');
     this.congelado = 0;
     this.redibujarMicelio();
     if (this.jefe?.enEscena && this.jefe.golpear(MARTILLAZO.danoJefe, true)) this.matarJefe();
@@ -450,19 +481,20 @@ export class GameScene extends Phaser.Scene {
       }
       return;
     }
-    if (this.racimos.length || this.jefe) return;
+    if (this.racimos.length || this.jefe || this.porElegir > 0) return;
     this.espera = Math.min(this.espera, 0.8);
     if (this.espera > 0) return;
-    if (this.porElegir) {
-      this.porElegir = false;
-      if (this.ofrecerMejora()) return;
-    }
-
+    if (this.evento === 'apagon' && !this.cuenta.danoOleada) this.logro('oscuras');
+    this.cuenta.danoOleada = 0;
     this.oleada++;
+    if (this.oleada >= 6 && this.cuenta.desdeInicio && !this.cuenta.bloqueos) this.logro('fria');
+    if (this.oleada >= 10) this.logro('veterano');
+    if (this.oleada >= 20) this.logro('leyenda');
     this.evento = eventoDe(this.oleada);
     this.tweens.add({ targets: this.sombra, fillAlpha: this.evento === 'apagon' ? 0.75 : 0, duration: 600 });
     if (this.oleada % JEFE.cada === 0) {
       const n = this.oleada / JEFE.cada;
+      this.cuenta.bombasJefe = this.cuenta.danoJefe = 0;
       const j = this.jefe = crearJefe(this, this.ordenJefes[(n - 1) % this.ordenJefes.length], n);
       this.mensaje(`¡ALERTA!\n\n${j.nombre}`, 1700);
       this.mostrarPista(j.nombre, j.consejo);
@@ -636,7 +668,16 @@ export class GameScene extends Phaser.Scene {
     this.sumarCombo();
     const pts = JEFE.puntos * this.multiplicador;
     this.puntos += pts;
-    this.porElegir = true;
+    this.porElegir = 1.2; // lo justo para ver la explosión
+    // Lo que quede en pantalla cae con el jefe, para que nada retrase la elección
+    for (const r of this.racimos) for (const e of r.miembros) { this.restos.explode(8, e.o.x, e.o.y); e.o.destroy(); }
+    this.racimos = [];
+    this.redibujarMicelio();
+    vibrar('jefe');
+    this.logro('primero');
+    if (++this.cuenta.jefes >= 3) this.logro('trio');
+    if (!this.cuenta.bombasJefe) this.logro('martillo');
+    if (!this.cuenta.danoJefe) this.logro('intacto');
     for (const s of this.esporas) s.o.destroy();
     this.esporas = [];
     this.vidas = Math.min(this.maxVidas, this.vidas + 1);
@@ -720,6 +761,7 @@ export class GameScene extends Phaser.Scene {
     e.viva = false;
     const { x, y } = e.o;
     this.sumarCombo();
+    if (roja && ++this.cuenta.rojas >= 100) this.logro('rojo');
     const pts = ENEMIGOS[e.tipo].puntos * (roja ? 2 : 1) * this.multiplicador;
     this.puntos += pts;
     this.restos.explode(e.tipo === 'saco' ? 28 : 12, x, y);
@@ -743,11 +785,13 @@ export class GameScene extends Phaser.Scene {
     this.invul = JUGADOR.invulnerable;
     if (this.escudo) {
       this.escudo = false;
-      sfx.escudo(); this.polvo.explode(24, this.brasa.x, this.brasa.y); this.temblor(120, 0.005);
+      sfx.escudo(); vibrar('escudo'); this.polvo.explode(24, this.brasa.x, this.brasa.y); this.temblor(120, 0.005);
       return;
     }
     this.vidas--;
     this.combo = 0;
+    this.cuenta.danoJefe++; this.cuenta.danoOleada++;
+    vibrar('dano');
     sfx.dano();
     this.polvo.explode(20, this.brasa.x, this.brasa.y);
     this.temblor(260, 0.013);
@@ -788,6 +832,7 @@ export class GameScene extends Phaser.Scene {
     this.txtCalor = texto(270, 864, 'CALOR', 12, '#ffe9c8').setOrigin(0.5, 0);
     this.halo = this.add.image(270, 918, 'brillo').setTint(0xff8a2a).setScale(2.2, 1).setBlendMode('ADD').setDepth(28).setVisible(false);
     this.pista = texto(270, 640, '', 14, '#ffe9c8').setOrigin(0.5).setBackgroundColor('#1d1420').setPadding(12, 10, 12, 10).setVisible(false);
+    this.txtLogro = texto(270, 130, '', 14, '#ffe06a').setOrigin(0.5).setBackgroundColor('#5a2410').setPadding(12, 10, 12, 10).setDepth(42).setVisible(false);
     this.bombasHud = Array.from({ length: MARTILLAZO.cantidad + PERMANENTES.bomba.max }, () =>
       this.add.image(BOTON.x, BOTON.y, 'martillo').setAngle(20).setDepth(30));
     this.iconos = {

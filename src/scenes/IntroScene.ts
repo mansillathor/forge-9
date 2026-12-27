@@ -5,6 +5,7 @@ import { activarAudio, sfx } from '../audio';
 import { TIPOS_JEFE, type TipoJefe } from '../boss';
 import { musica } from '../music';
 import { Brasa } from '../brasa';
+import { inclinacion, SelectorControl } from '../controls';
 
 // Desde dónde entra cada letra: posición inicial y giro
 const ENTRADAS = [
@@ -20,6 +21,7 @@ export class IntroScene extends Phaser.Scene {
   private lista = false;
   private brasa: Brasa | null = null;
   private ritmo = 0;
+  private selector: SelectorControl | null = null;
   private finales: (() => void)[] = []; // colocan cada letra en su sitio al saltar la intro
   private chispas!: Phaser.GameObjects.Particles.ParticleEmitter;
 
@@ -30,6 +32,7 @@ export class IntroScene extends Phaser.Scene {
     this.lista = false;
     this.finales = [];
     this.brasa = null;
+    this.selector = null;
     this.estrellas = new Estrellas(this);
     this.estrellas.velocidad = REDUCIR_MOVIMIENTO ? 1 : 9;
 
@@ -70,7 +73,21 @@ export class IntroScene extends Phaser.Scene {
       if (!this.lista) this.saltar();
       else { this.lista = false; sfx.oleada(); this.scene.start('Juego', { oleada: jefe ? JEFE.cada : 1, jefe }); }
     };
-    this.input.on('pointerdown', () => pulsar());
+    // Con la inclinación recordada de otra visita, iPhone exige volver a pedir el sensor
+    // al levantar el dedo; en los demás casos se empieza nada más tocar
+    const faltaSensor = () => this.lista && inclinacion.elegida && !inclinacion.activa;
+    let pedirAlSoltar = false;
+    this.input.on('pointerdown', (p: Phaser.Input.Pointer) => {
+      pedirAlSoltar = false;
+      if (this.lista && this.selector?.contiene(p)) { activarAudio(); return; }
+      if (faltaSensor()) { activarAudio(); pedirAlSoltar = true; } else pulsar();
+    });
+    this.input.on('pointerup', () => {
+      if (!pedirAlSoltar) return;
+      pedirAlSoltar = false;
+      // Si falla, el selector avisa y vuelve a DEDO: el siguiente toque ya empieza
+      void this.selector?.elegir(true).then(ok => { if (ok && this.lista) pulsar(); });
+    });
     this.input.keyboard?.addCapture('SPACE,UP,DOWN');
     this.input.keyboard?.on('keydown', (e: KeyboardEvent) => {
       if (e.repeat) return;
@@ -114,8 +131,10 @@ export class IntroScene extends Phaser.Scene {
     const tactil = window.matchMedia('(pointer: coarse)').matches;
     const p = texto(575, tactil ? 'TOCA PARA\nEMPEZAR' : 'PULSA ENTER\nPARA EMPEZAR', 16, '#ffffff');
     this.tweens.add({ targets: p, alpha: 0.15, yoyo: true, repeat: -1, duration: 650, ease: 'Stepped' });
-    texto(908, tactil ? 'DESLIZA: MOVER Y FORJAR\nBOMBA: TOCA LOS MARTILLOS' : 'MOVER: FLECHAS O A-D\nFORJAR: ESPACIO, CTRL O G\nBOMBA: B, H O SHIFT\nP: PAUSA  M: SONIDO\n1, 2, 3: PROBAR JEFES', 12, '#ffe9c8')
+    const ayudaTactil = () => `${inclinacion.elegida ? 'INCLINA: MOVER\nDEDO EN PANTALLA: FORJAR' : 'DESLIZA: MOVER Y FORJAR'}\nBOMBA: TOCA LOS MARTILLOS`;
+    const ayuda = texto(914, tactil ? ayudaTactil() : 'MOVER: FLECHAS O A-D\nFORJAR: ESPACIO, CTRL O G\nBOMBA: B, H O SHIFT\nP: PAUSA  M: SONIDO\n1, 2, 3: PROBAR JEFES', 12, '#ffe9c8')
       .setBackgroundColor('#231f2a').setPadding(10, 6, 10, 6);
+    if (inclinacion.disponible) this.selector = new SelectorControl(this, 848, 8, () => ayuda.setText(ayudaTactil()));
   }
 
   update(_t: number, ms: number) {

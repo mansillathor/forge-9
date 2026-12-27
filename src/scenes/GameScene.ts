@@ -5,7 +5,7 @@ import {
 } from '../config';
 import { Brasa } from '../brasa';
 import { crearJefe, TIPOS_JEFE, type Acciones, type Disparo, type Jefe, type TipoJefe } from '../boss';
-import { BOTON, Controles } from '../controls';
+import { BOTON, CENTRAR, Controles, inclinacion, SelectorControl } from '../controls';
 import { Estrellas } from '../starfield';
 import { activarAudio, alternarSonido, sfx } from '../audio';
 import { musica } from '../music';
@@ -67,6 +67,8 @@ export class GameScene extends Phaser.Scene {
   private nubes: Phaser.GameObjects.Image[] = [];
   private sombra!: Phaser.GameObjects.Rectangle;
   private pista!: Phaser.GameObjects.Text;
+  private txtCentrar!: Phaser.GameObjects.Text;
+  private selector: SelectorControl | null = null;
   private vx = 0; private calor = 0; private bloqueo = 0; private recarga = 0;
   private vidas = 0; private invul = 0; private puntos = 0; private record = 0;
   private oleada = 0; private espera = 0; private congelado = 0;
@@ -78,7 +80,7 @@ export class GameScene extends Phaser.Scene {
     // La escena se reutiliza al reiniciar, así que se restablece todo
     this.racimos = []; this.pendientes = []; this.chispas = []; this.esporas = []; this.capsulas = []; this.bolsa = [];
     this.jefe = null; this.sortearJefes(datos?.jefe); this.tiempos = { abanico: 0, fuelle: 0, perfora: 0 };
-    this.escudo = this.pausado = this.fin = false;
+    this.escudo = this.pausado = this.fin = false; this.selector = null;
     this.vx = this.calor = this.bloqueo = this.recarga = this.invul = this.puntos = this.congelado = this.finT = this.bajas = this.paralisis = 0;
     this.cargando = -1; this.recargaBrotes = 2; this.evento = null; this.lluvia = 0;
     this.bombas = MARTILLAZO.cantidad; this.vidas = JUGADOR.vidas; this.record = leerRecord();
@@ -119,7 +121,10 @@ export class GameScene extends Phaser.Scene {
       else if ((e.code === 'KeyP' || e.code === 'Escape') && !this.fin) this.pausar(!this.pausado);
       else if (['Enter', 'Space', 'ControlLeft', 'ControlRight', 'KeyG'].includes(e.code)) this.confirmar();
     });
-    this.input.on('pointerdown', () => { activarAudio(); this.confirmar(); });
+    this.input.on('pointerdown', (p: Phaser.Input.Pointer) => {
+      activarAudio();
+      if (!this.selector?.contiene(p)) this.confirmar();
+    });
 
     const alPerderFoco = () => { if (!this.fin) this.pausar(true); };
     this.game.events.on('blur', alPerderFoco);
@@ -150,6 +155,7 @@ export class GameScene extends Phaser.Scene {
 
   private pausar(si: boolean) {
     this.pausado = si;
+    if (!si) this.controles.calibrar(); // se sigue desde la postura actual
     if (si) musica.parar(); else this.ponerMusica();
     this.tweens.killTweensOf(this.aviso);
     this.aviso.setAlpha(1).setScale(1).setText(si ? 'PAUSA\n\nENTER O TOCA\nPARA SEGUIR' : '');
@@ -403,7 +409,7 @@ export class GameScene extends Phaser.Scene {
   private ensenar() {
     const tactil = window.matchMedia('(pointer: coarse)').matches;
     const pistas: Record<number, string> = {
-      1: `${tactil ? 'DESLIZA EL DEDO' : 'ESPACIO'} PARA FORJAR\nSI SE APAGAN LOS FUEGOS, PIERDES`,
+      1: `${this.controles.inclinando ? 'INCLINA PARA MOVER\nDEDO EN PANTALLA' : tactil ? 'DESLIZA EL DEDO' : 'ESPACIO'} PARA FORJAR\nSI SE APAGAN LOS FUEGOS, PIERDES`,
       2: `BOMBA: ${tactil ? 'TOCA LOS MARTILLOS' : 'TECLA B'}\nGOLPEA Y PARALIZA A TODOS`,
       3: 'ESQUIVA LAS ROCAS\nLAS DORADAS DAN MEJORAS',
       4: 'LA COSTRA SE ROMPE AL ROJO\nSI LLENAS EL CALOR, TE BLOQUEAS',
@@ -678,6 +684,7 @@ export class GameScene extends Phaser.Scene {
     this.add.rectangle(270, 564, ANCHO, 4, 0xff7a1a).setDepth(39);
     this.aviso.setPosition(270, 400).setAlpha(1).setScale(1).setFontSize(20)
       .setText(`LA FORJA SE APAGA\n\n${this.puntos} PUNTOS\n${nuevo ? '¡NUEVA MARCA!' : `MEJOR: ${this.record}`}\n\nENTER O TOCA\nPARA REPETIR`);
+    if (inclinacion.disponible) this.selector = new SelectorControl(this, 630, 40);
   }
 
   private temblor(ms: number, f: number) { if (!REDUCIR_MOVIMIENTO) this.cameras.main.shake(ms, f); }
@@ -699,6 +706,7 @@ export class GameScene extends Phaser.Scene {
       abanico: this.add.image(0, 0, 'm_abanico'), fuelle: this.add.image(0, 0, 'm_fuelle'), perfora: this.add.image(0, 0, 'm_perfora'),
     };
     for (const o of Object.values(this.iconos)) o.setDepth(30).setVisible(false);
+    this.txtCentrar = texto(CENTRAR.x, CENTRAR.y, 'CENTRAR', 12, '#ffe9c8').setOrigin(0.5);
     this.aviso = texto(270, 400, '', 24, '#ffe06a').setOrigin(0.5).setDepth(40);
   }
 
@@ -712,6 +720,11 @@ export class GameScene extends Phaser.Scene {
     g.fillStyle(this.bloqueo > 0 ? 0x8a8090 : this.tiempos.fuelle > 0 ? 0x5fd8ff : caliente ? 0xff4a12 : 0xffb030).fillRect(x, y, w * Math.min(1, this.calor), h);
     g.fillStyle(0xffffff).fillRect(x + w * FORJA.alRojo, y - 4, 3, h + 8); // umbral de puntos dobles
     this.txtCalor.setText(this.bloqueo > 0 ? '¡BLOQUEADO!' : caliente ? 'AL ROJO x2' : 'CALOR');
+
+    // Recalibrar la inclinación
+    const centrar = this.controles.inclinando && !this.fin;
+    this.txtCentrar.setVisible(centrar);
+    if (centrar) g.lineStyle(3, 0x4a3a48).strokeRect(CENTRAR.x - 54, CENTRAR.y - 18, 108, 36);
 
     // Martillazos: también es el botón táctil
     g.fillStyle(0x0b0710).fillRect(BOTON.x - 44, BOTON.y - 32, 88, 64);

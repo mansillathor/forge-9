@@ -8,7 +8,7 @@ Requisito: Node.js 22 o superior.
     npm run preview  # probar la versión compilada
 
 - `src/config.ts`: valores de velocidad, calor, vidas y dificultad
-- `src/controls.ts`: teclado, táctil y botón de martillazo (aquí irá la inclinación)
+- `src/controls.ts`: teclado, táctil, inclinación del móvil y botón de martillazo
 - `src/brasa.ts`: personaje, yunque y animación del martillo
 - `src/boss.ts`: los tres jefes: ataques y fases
 - `src/waves.ts`: formaciones de cada oleada

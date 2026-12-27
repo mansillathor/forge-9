@@ -25,6 +25,13 @@ export const FORJA = {
   bloqueo: 1.7,          // segundos sin forjar al sobrecalentarse
 };
 
+// Control por inclinación del móvil, en grados respecto a la postura calibrada
+export const INCLINACION = {
+  zonaMuerta: 2.5,       // por debajo, Brasa se queda quieta
+  max: 15,               // a partir de aquí va a la velocidad máxima
+  centroMax: 35,         // límite de la postura que se acepta como centro
+};
+
 // La "bomba": un golpe de martillo que daña a todos y los deja paralizados
 export const MARTILLAZO = {
   cantidad: 2,

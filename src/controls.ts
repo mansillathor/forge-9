@@ -1,13 +1,12 @@
 import Phaser from 'phaser';
-import { esTactil, FRANJA } from './config';
+import { FRANJA } from './config';
 
-// Botón de martillazo (coordenadas del juego). En táctil va a la esquina para dejar libre la franja
-const BOTON = { x: 312, y: 906, r: 50 };
-const BOTON_TACTIL = { x: 62, y: 912, r: 50 };
+// Botón de martillazo (coordenadas del juego), en la esquina para dejar libre la franja
+export const BOTON = { x: 62, y: 912, r: 50 };
 
 /**
  * Único punto de entrada de los controles. El juego solo lee "eje" (-1 a 1),
- * "forjar" y "martillazo()". En táctil, el dedo en la franja inferior solo mueve;
+ * "forjar" y "martillazo()". El dedo (o el ratón) en la franja inferior solo mueve;
  * más arriba, mueve y forja.
  * ALT se evita a propósito: ALT + flecha es "página anterior" en el navegador.
  */
@@ -15,8 +14,6 @@ export class Controles {
   private t: Record<'izq' | 'der' | 'a' | 'd' | 'espacio' | 'g', Phaser.Input.Keyboard.Key> | null = null;
   private pedido = false;
   private arriba: boolean | null = null; // último lado de la franja; null sin dedo
-  readonly tactil = esTactil();
-  readonly boton = this.tactil ? BOTON_TACTIL : BOTON;
 
   constructor(private s: Phaser.Scene) {
     s.input.addPointer(1); // un dedo mueve y otro pulsa el martillo
@@ -53,7 +50,7 @@ export class Controles {
   }
 
   private enBoton(p: Phaser.Input.Pointer) {
-    return Math.abs(p.downX - this.boton.x) < this.boton.r && Math.abs(p.downY - this.boton.y) < this.boton.r;
+    return Math.abs(p.downX - BOTON.x) < BOTON.r && Math.abs(p.downY - BOTON.y) < BOTON.r;
   }
 
   // Primer dedo (o ratón) que no esté sobre el botón
@@ -65,15 +62,22 @@ export class Controles {
   /** true si el dedo está en la franja de solo mover */
   get enFranja(): boolean {
     const p = this.dedo();
-    if (!p || !this.tactil) { this.arriba = null; return false; }
+    if (!p) { this.arriba = null; return false; }
     const borde = FRANJA.y + (this.arriba === null ? 0 : this.arriba ? FRANJA.margen : -FRANJA.margen);
     this.arriba = p.y < borde;
     return !this.arriba;
   }
 
-  eje(xJugador: number): number {
+  private get teclado(): number {
     const t = this.t;
-    const teclado = t ? Number(t.der.isDown || t.d.isDown) - Number(t.izq.isDown || t.a.isDown) : 0;
+    return t ? Number(t.der.isDown || t.d.isDown) - Number(t.izq.isDown || t.a.isDown) : 0;
+  }
+
+  /** true si se está moviendo sin forjar, con el dedo o con el teclado */
+  get soloMueve(): boolean { return this.enFranja || (!!this.teclado && !this.forjar); }
+
+  eje(xJugador: number): number {
+    const teclado = this.teclado;
     if (teclado) return teclado;
     const p = this.dedo();
     return p ? Phaser.Math.Clamp((p.x - xJugador) / 45, -1, 1) : 0;

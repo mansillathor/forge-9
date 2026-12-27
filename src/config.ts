@@ -6,7 +6,7 @@ export const PIXEL = 3; // cada píxel del arte ocupa 3x3 en pantalla
 export const FUENTE = '"Press Start 2P", monospace';
 export const SUELO_Y = 836; // si un enemigo llega aquí, daña la fundición
 
-// En pantallas táctiles: con el dedo por debajo de esta altura, Brasa se mueve sin forjar
+// Con el dedo o el ratón por debajo de esta altura, Brasa se mueve sin forjar
 export const FRANJA = { y: SUELO_Y, margen: 10 }; // margen: evita que parpadee justo en el borde
 
 export const esTactil = () => window.matchMedia('(pointer: coarse)').matches;

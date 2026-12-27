@@ -6,6 +6,11 @@ export const PIXEL = 3; // cada píxel del arte ocupa 3x3 en pantalla
 export const FUENTE = '"Press Start 2P", monospace';
 export const SUELO_Y = 836; // si un enemigo llega aquí, daña la fundición
 
+// En pantallas táctiles: con el dedo por debajo de esta altura, Brasa se mueve sin forjar
+export const FRANJA = { y: SUELO_Y, margen: 10 }; // margen: evita que parpadee justo en el borde
+
+export const esTactil = () => window.matchMedia('(pointer: coarse)').matches;
+
 export const JUGADOR = {
   y: 792,
   velMax: 430,      // px/s
@@ -23,13 +28,6 @@ export const FORJA = {
   enfriamiento: 0.3,     // calor que pierde por segundo
   alRojo: 0.65,          // a partir de aquí se puntúa doble
   bloqueo: 1.7,          // segundos sin forjar al sobrecalentarse
-};
-
-// Control por inclinación del móvil, en grados respecto a la postura calibrada
-export const INCLINACION = {
-  zonaMuerta: 2.5,       // por debajo, Brasa se queda quieta
-  max: 15,               // a partir de aquí va a la velocidad máxima
-  centroMax: 35,         // límite de la postura que se acepta como centro
 };
 
 // La "bomba": un golpe de martillo que daña a todos y los deja paralizados

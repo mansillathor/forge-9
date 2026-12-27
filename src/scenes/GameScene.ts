@@ -1,14 +1,16 @@
 import Phaser from 'phaser';
 import {
-  ALTO, ANCHO, BAJAS_POR_MEJORA, DANO_COSTRA, ENEMIGOS, FORJA, FUENTE, JEFE, JUGADOR, LLUVIA, MARTILLAZO, MEJORAS, OLEADAS,
+  ALTO, ANCHO, BAJAS_POR_MEJORA, DANO_COSTRA, ENEMIGOS, esTactil, FORJA, FRANJA, FUENTE, JEFE, JUGADOR, LLUVIA, MARTILLAZO, MEJORAS, OLEADAS,
   REDUCIR_MOVIMIENTO, SECTORES, SUELO_Y, type TipoEnemigo, type TipoMejora,
 } from '../config';
+import { Boton } from '../boton';
 import { Brasa } from '../brasa';
 import { crearJefe, TIPOS_JEFE, type Acciones, type Disparo, type Jefe, type TipoJefe } from '../boss';
-import { BOTON, CENTRAR, Controles, inclinacion, SelectorControl } from '../controls';
+import { Controles } from '../controls';
 import { Estrellas } from '../starfield';
 import { activarAudio, alternarSonido, sfx } from '../audio';
 import { musica } from '../music';
+import { anotar, mejor } from '../records';
 import { eventoDe, planOleada, posicion, type Evento, type PlanRacimo } from '../waves';
 
 interface Enemigo { o: Phaser.GameObjects.Image; tipo: TipoEnemigo; i: number; vida: number; destello: number; recarga: number; picado: { vx: number; vy: number; onda: number } | null; viva: boolean }
@@ -17,9 +19,6 @@ interface Bala { o: Phaser.GameObjects.Image; vx: number; vy: number }
 interface Chispa extends Bala { roja: boolean; perfora: boolean; tocados: Set<object> }
 interface Capsula { o: Phaser.GameObjects.Image; tipo: TipoMejora }
 
-const CLAVE_RECORD = 'forge9.record';
-const leerRecord = () => { try { return Number(localStorage.getItem(CLAVE_RECORD)) || 0; } catch { return 0; } };
-const guardarRecord = (n: number) => { try { localStorage.setItem(CLAVE_RECORD, String(n)); } catch { /* sin almacenamiento */ } };
 // Llama de 8x10: dos fotogramas para que titile. 3 = borde, 2 = medio, 1 = núcleo
 const LLAMA = [
   ['...3....', '...33...', '..333...', '..3233.3', '.3322333', '.3222233', '33211223', '33211123', '.3321133', '..33333.'],
@@ -67,10 +66,11 @@ export class GameScene extends Phaser.Scene {
   private nubes: Phaser.GameObjects.Image[] = [];
   private sombra!: Phaser.GameObjects.Rectangle;
   private pista!: Phaser.GameObjects.Text;
-  private txtCentrar!: Phaser.GameObjects.Text;
-  private selector: SelectorControl | null = null;
+  private txtFranja!: Phaser.GameObjects.Text;
+  private btnMenu!: Boton; private btnSeguir!: Boton; private btnSalir!: Boton;
+  private panelPausa!: Phaser.GameObjects.Rectangle;
   private vx = 0; private calor = 0; private bloqueo = 0; private recarga = 0;
-  private vidas = 0; private invul = 0; private puntos = 0; private record = 0;
+  private vidas = 0; private invul = 0; private puntos = 0; private puesto = -1;
   private oleada = 0; private espera = 0; private congelado = 0;
   private pausado = false; private fin = false; private finT = 0;
 
@@ -80,10 +80,10 @@ export class GameScene extends Phaser.Scene {
     // La escena se reutiliza al reiniciar, así que se restablece todo
     this.racimos = []; this.pendientes = []; this.chispas = []; this.esporas = []; this.capsulas = []; this.bolsa = [];
     this.jefe = null; this.sortearJefes(datos?.jefe); this.tiempos = { abanico: 0, fuelle: 0, perfora: 0 };
-    this.escudo = this.pausado = this.fin = false; this.selector = null;
+    this.escudo = this.pausado = this.fin = false;
     this.vx = this.calor = this.bloqueo = this.recarga = this.invul = this.puntos = this.congelado = this.finT = this.bajas = this.paralisis = 0;
     this.cargando = -1; this.recargaBrotes = 2; this.evento = null; this.lluvia = 0;
-    this.bombas = MARTILLAZO.cantidad; this.vidas = JUGADOR.vidas; this.record = leerRecord();
+    this.bombas = MARTILLAZO.cantidad; this.vidas = JUGADOR.vidas; this.puesto = -1;
     this.oleada = (datos?.oleada ?? 1) - 1;
     this.espera = 0;
 
@@ -113,17 +113,20 @@ export class GameScene extends Phaser.Scene {
       scale: { start: 2, end: 5 }, alpha: { start: 0.5, end: 0 }, tint: 0xd8d0dc, emitting: false,
     }).setDepth(8);
 
-    this.crearHud();
     this.controles = new Controles(this);
+    this.crearHud();
     this.input.keyboard?.on('keydown', (e: KeyboardEvent) => {
       if (e.repeat) return;
       if (e.code === 'KeyM') this.mensaje(alternarSonido() ? 'SONIDO: OFF' : 'SONIDO: ON', 700);
       else if ((e.code === 'KeyP' || e.code === 'Escape') && !this.fin) this.pausar(!this.pausado);
-      else if (['Enter', 'Space', 'ControlLeft', 'ControlRight', 'KeyG'].includes(e.code)) this.confirmar();
+      else if (['Enter', 'Space', 'KeyG'].includes(e.code)) this.confirmar();
     });
     this.input.on('pointerdown', (p: Phaser.Input.Pointer) => {
       activarAudio();
-      if (!this.selector?.contiene(p)) this.confirmar();
+      if (this.btnSalir.toca(p)) this.salir();
+      else if (this.btnMenu.toca(p)) this.pausar(true);
+      else if (this.pausado) { if (this.btnSeguir.toca(p)) this.pausar(false); } // en pausa solo cuentan los botones
+      else this.confirmar();
     });
 
     const alPerderFoco = () => { if (!this.fin) this.pausar(true); };
@@ -150,15 +153,25 @@ export class GameScene extends Phaser.Scene {
 
   private confirmar() {
     if (this.pausado) this.pausar(false);
-    else if (this.fin && this.finT > 0.8) this.scene.restart({ oleada: 1 });
+    else if (this.fin && this.finT > 0.8) {
+      if (this.puesto >= 0) this.scene.start('Record', { puesto: this.puesto });
+      else this.scene.restart({ oleada: 1 });
+    }
+  }
+
+  // Vuelve al título; si la puntuación entra en la tabla, antes pide las tres letras
+  private salir() {
+    const puesto = this.fin ? -1 : anotar(this.puntos);
+    if (puesto >= 0) this.scene.start('Record', { puesto }); else this.scene.start('Intro');
   }
 
   private pausar(si: boolean) {
     this.pausado = si;
-    if (!si) this.controles.calibrar(); // se sigue desde la postura actual
+    this.panelPausa.setVisible(si);
+    this.btnSeguir.ver(si); this.btnSalir.ver(si); this.btnMenu.ver(!si);
     if (si) musica.parar(); else this.ponerMusica();
     this.tweens.killTweensOf(this.aviso);
-    this.aviso.setAlpha(1).setScale(1).setText(si ? 'PAUSA\n\nENTER O TOCA\nPARA SEGUIR' : '');
+    this.aviso.setAlpha(1).setScale(1).setPosition(270, si ? 300 : 400).setText(si ? 'PAUSA' : '');
   }
 
   // Más pulsaciones por minuto según avanza la partida
@@ -407,9 +420,9 @@ export class GameScene extends Phaser.Scene {
 
   // Explica la novedad de cada oleada, sin parar el juego y una vez por visita
   private ensenar() {
-    const tactil = window.matchMedia('(pointer: coarse)').matches;
+    const tactil = esTactil();
     const pistas: Record<number, string> = {
-      1: `${this.controles.inclinando ? 'INCLINA PARA MOVER\nDEDO EN PANTALLA' : tactil ? 'DESLIZA EL DEDO' : 'ESPACIO'} PARA FORJAR\nSI SE APAGAN LOS FUEGOS, PIERDES`,
+      1: `${tactil ? 'DEDO ARRIBA: MOVER Y FORJAR\nDEDO ABAJO: SOLO MOVER' : 'ESPACIO PARA FORJAR'}\nSI SE APAGAN LOS FUEGOS, PIERDES`,
       2: `BOMBA: ${tactil ? 'TOCA LOS MARTILLOS' : 'TECLA B'}\nGOLPEA Y PARALIZA A TODOS`,
       3: 'ESQUIVA LAS ROCAS\nLAS DORADAS DAN MEJORAS',
       4: 'LA COSTRA SE ROMPE AL ROJO\nSI LLENAS EL CALOR, TE BLOQUEAS',
@@ -671,8 +684,8 @@ export class GameScene extends Phaser.Scene {
 
   private terminar() {
     this.fin = true;
-    const nuevo = this.puntos > this.record;
-    if (nuevo) { this.record = this.puntos; guardarRecord(this.puntos); }
+    this.puesto = anotar(this.puntos); // se guarda ya, por si se cierra sin poner el nombre
+    const entra = this.puesto >= 0;
     musica.parar();
     sfx.fin();
     this.polvo.explode(50, this.brasa.x, this.brasa.y);
@@ -683,8 +696,9 @@ export class GameScene extends Phaser.Scene {
     this.add.rectangle(270, 236, ANCHO, 4, 0xff7a1a).setDepth(39);
     this.add.rectangle(270, 564, ANCHO, 4, 0xff7a1a).setDepth(39);
     this.aviso.setPosition(270, 400).setAlpha(1).setScale(1).setFontSize(20)
-      .setText(`LA FORJA SE APAGA\n\n${this.puntos} PUNTOS\n${nuevo ? '¡NUEVA MARCA!' : `MEJOR: ${this.record}`}\n\nENTER O TOCA\nPARA REPETIR`);
-    if (inclinacion.disponible) this.selector = new SelectorControl(this, 630, 40);
+      .setText(`LA FORJA SE APAGA\n\n${this.puntos} PUNTOS\n${this.puesto === 0 ? '¡NUEVA MARCA!' : entra ? `PUESTO ${this.puesto + 1}` : `MEJOR: ${mejor()}`}\n\nENTER O TOCA\n${entra ? 'PARA TU NOMBRE' : 'PARA REPETIR'}`);
+    this.btnMenu.ver(false);
+    this.btnSalir.ver(!entra);
   }
 
   private temblor(ms: number, f: number) { if (!REDUCIR_MOVIMIENTO) this.cameras.main.shake(ms, f); }
@@ -697,17 +711,22 @@ export class GameScene extends Phaser.Scene {
     this.txtOleada = texto(ANCHO - 18, 18, '', 16, '#ffc58a').setOrigin(1, 0);
     this.txtJefe = texto(270, 52, 'LA MATRIZ', 13, '#ff9ac8').setOrigin(0.5, 0);
     this.barra = this.add.graphics().setDepth(29);
-    this.txtCalor = texto(28, 878, 'CALOR', 14, '#ffe9c8');
-    texto(ANCHO - 28, 878, 'FORJA', 14, '#ffe9c8').setOrigin(1, 0);
+    const { tactil, boton } = this.controles;
+    this.txtCalor = texto(tactil ? 14 : 28, tactil ? 860 : 878, 'CALOR', 14, '#ffe9c8');
+    texto(ANCHO - 28, 878, 'FORJA', 14, '#ffe9c8').setOrigin(1, 0).setVisible(!tactil);
+    this.txtFranja = texto(320, 922, 'SOLO MOVER', 14, '#5fd8ff').setOrigin(0.5).setVisible(tactil);
     this.pista = texto(270, 640, '', 14, '#ffe9c8').setOrigin(0.5).setBackgroundColor('#1d1420').setPadding(12, 10, 12, 10).setVisible(false);
     this.bombasHud = Array.from({ length: MARTILLAZO.cantidad }, (_, i) =>
-      this.add.image(BOTON.x - 19 + i * 38, BOTON.y, 'martillo').setAngle(20).setDepth(30));
+      this.add.image(boton.x - 19 + i * 38, boton.y, 'martillo').setAngle(20).setDepth(30));
     this.iconos = {
       abanico: this.add.image(0, 0, 'm_abanico'), fuelle: this.add.image(0, 0, 'm_fuelle'), perfora: this.add.image(0, 0, 'm_perfora'),
     };
     for (const o of Object.values(this.iconos)) o.setDepth(30).setVisible(false);
-    this.txtCentrar = texto(CENTRAR.x, CENTRAR.y, 'CENTRAR', 12, '#ffe9c8').setOrigin(0.5);
     this.aviso = texto(270, 400, '', 24, '#ffe06a').setOrigin(0.5).setDepth(40);
+    this.panelPausa = this.add.rectangle(270, 465, ANCHO, 430, 0x1d1420, 0.94).setDepth(39).setVisible(false);
+    this.btnMenu = new Boton(this, 270, 27, 84, 34, 'MENU', 13, 31);
+    this.btnSeguir = new Boton(this, 270, 460, 340, 60, 'SEGUIR', 16, 41, false);
+    this.btnSalir = new Boton(this, 270, 620, 340, 60, 'SALIR DEL JUEGO', 16, 41, false);
   }
 
   private pintarHud() {
@@ -715,22 +734,26 @@ export class GameScene extends Phaser.Scene {
     this.txtOleada.setText(`OLEADA ${Math.max(1, this.oleada)}`);
     const g = this.barra.clear();
     const caliente = this.calor >= FORJA.alRojo;
-    const x = 28, y = 904, w = 200, h = 20;
+    const { tactil, boton } = this.controles;
+    if (tactil) {
+      // Franja de solo mover: se ilumina con el dedo dentro
+      const dentro = this.controles.enFranja;
+      g.fillStyle(dentro ? 0x5fd8ff : 0x0b0710, dentro ? 0.22 : 0.35).fillRect(0, FRANJA.y, ANCHO, ALTO - FRANJA.y);
+      this.txtFranja.setAlpha(dentro ? 1 : 0.5);
+    }
+    // En táctil, la barra de calor es el borde de la franja: el dedo no la tapa
+    const [x, y, w, h] = tactil ? [0, FRANJA.y + 4, ANCHO, 12] : [28, 904, 200, 20];
     g.fillStyle(0x0b0710).fillRect(x - 4, y - 4, w + 8, h + 8);
     g.fillStyle(this.bloqueo > 0 ? 0x8a8090 : this.tiempos.fuelle > 0 ? 0x5fd8ff : caliente ? 0xff4a12 : 0xffb030).fillRect(x, y, w * Math.min(1, this.calor), h);
     g.fillStyle(0xffffff).fillRect(x + w * FORJA.alRojo, y - 4, 3, h + 8); // umbral de puntos dobles
     this.txtCalor.setText(this.bloqueo > 0 ? '¡BLOQUEADO!' : caliente ? 'AL ROJO x2' : 'CALOR');
 
-    // Recalibrar la inclinación
-    const centrar = this.controles.inclinando && !this.fin;
-    this.txtCentrar.setVisible(centrar);
-    if (centrar) g.lineStyle(3, 0x4a3a48).strokeRect(CENTRAR.x - 54, CENTRAR.y - 18, 108, 36);
-
     // Martillazos: también es el botón táctil
-    g.fillStyle(0x0b0710).fillRect(BOTON.x - 44, BOTON.y - 32, 88, 64);
-    g.lineStyle(3, this.bombas ? 0xff7a1a : 0x4a3a48).strokeRect(BOTON.x - 44, BOTON.y - 32, 88, 64);
+    g.fillStyle(0x0b0710).fillRect(boton.x - 44, boton.y - 32, 88, 64);
+    g.lineStyle(3, this.bombas ? 0xff7a1a : 0x4a3a48).strokeRect(boton.x - 44, boton.y - 32, 88, 64);
     this.bombasHud.forEach((o, i) => o.setAlpha(i < this.bombas ? 1 : 0.18));
 
+    const yVidas = tactil ? 860 : 900;
     for (let i = 0; i < JUGADOR.vidas; i++) {
       const vx = ANCHO - 28 - (JUGADOR.vidas - i) * 32 + 8;
       // Cada vida es un fuego de la forja; al perderla queda solo el rescoldo
@@ -738,7 +761,7 @@ export class GameScene extends Phaser.Scene {
       const dibujo = viva ? LLAMA[Math.floor(this.time.now / 170 + i) % 2] : RESCOLDO;
       dibujo.forEach((f, fy) => [...f].forEach((v, fx) => {
         if (v === '.') return;
-        g.fillStyle(viva ? [0xfff3b0, 0xffb030, 0xff4a12][Number(v) - 1] : v === '2' ? 0x5a5262 : 0x3a3340).fillRect(vx + fx * 3, y - 4 + fy * 3, 3, 3);
+        g.fillStyle(viva ? [0xfff3b0, 0xffb030, 0xff4a12][Number(v) - 1] : v === '2' ? 0x5a5262 : 0x3a3340).fillRect(vx + fx * 3, yVidas + fy * 3, 3, 3);
       }));
     }
 

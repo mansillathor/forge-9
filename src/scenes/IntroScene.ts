@@ -1,11 +1,11 @@
 import Phaser from 'phaser';
-import { ALTO, ANCHO, FUENTE, JEFE, REDUCIR_MOVIMIENTO } from '../config';
+import { ALTO, ANCHO, esTactil, FUENTE, JEFE, REDUCIR_MOVIMIENTO } from '../config';
 import { Estrellas } from '../starfield';
 import { activarAudio, sfx } from '../audio';
 import { TIPOS_JEFE, type TipoJefe } from '../boss';
 import { musica } from '../music';
 import { Brasa } from '../brasa';
-import { inclinacion, SelectorControl } from '../controls';
+import { tabla } from '../records';
 
 // Desde dónde entra cada letra: posición inicial y giro
 const ENTRADAS = [
@@ -21,7 +21,6 @@ export class IntroScene extends Phaser.Scene {
   private lista = false;
   private brasa: Brasa | null = null;
   private ritmo = 0;
-  private selector: SelectorControl | null = null;
   private finales: (() => void)[] = []; // colocan cada letra en su sitio al saltar la intro
   private chispas!: Phaser.GameObjects.Particles.ParticleEmitter;
 
@@ -32,7 +31,6 @@ export class IntroScene extends Phaser.Scene {
     this.lista = false;
     this.finales = [];
     this.brasa = null;
-    this.selector = null;
     this.estrellas = new Estrellas(this);
     this.estrellas.velocidad = REDUCIR_MOVIMIENTO ? 1 : 9;
 
@@ -73,25 +71,11 @@ export class IntroScene extends Phaser.Scene {
       if (!this.lista) this.saltar();
       else { this.lista = false; sfx.oleada(); this.scene.start('Juego', { oleada: jefe ? JEFE.cada : 1, jefe }); }
     };
-    // Con la inclinación recordada de otra visita, iPhone exige volver a pedir el sensor
-    // al levantar el dedo; en los demás casos se empieza nada más tocar
-    const faltaSensor = () => this.lista && inclinacion.elegida && !inclinacion.activa;
-    let pedirAlSoltar = false;
-    this.input.on('pointerdown', (p: Phaser.Input.Pointer) => {
-      pedirAlSoltar = false;
-      if (this.lista && this.selector?.contiene(p)) { activarAudio(); return; }
-      if (faltaSensor()) { activarAudio(); pedirAlSoltar = true; } else pulsar();
-    });
-    this.input.on('pointerup', () => {
-      if (!pedirAlSoltar) return;
-      pedirAlSoltar = false;
-      // Si falla, el selector avisa y vuelve a DEDO: el siguiente toque ya empieza
-      void this.selector?.elegir(true).then(ok => { if (ok && this.lista) pulsar(); });
-    });
+    this.input.on('pointerdown', () => pulsar());
     this.input.keyboard?.addCapture('SPACE,UP,DOWN');
     this.input.keyboard?.on('keydown', (e: KeyboardEvent) => {
       if (e.repeat) return;
-      if (['Enter', 'Space', 'ControlLeft', 'ControlRight', 'KeyG'].includes(e.code)) pulsar();
+      if (['Enter', 'Space', 'KeyG'].includes(e.code)) pulsar();
       const n = /^(?:Digit|Numpad)([123])$/.exec(e.code); // atajo de prueba: directo a un jefe
       if (n && this.lista) pulsar(TIPOS_JEFE[Number(n[1]) - 1]);
     });
@@ -117,6 +101,8 @@ export class IntroScene extends Phaser.Scene {
       this.add.text(270, y, t, { fontFamily: FUENTE, fontSize: `${tam}px`, color, align: 'center', lineSpacing: tam < 14 ? 5 : 10 }).setOrigin(0.5).setDepth(8);
 
     texto(500, 'DEFIENDE LA FORJA', 16, '#ffc58a');
+    const m = tabla()[0];
+    if (m) texto(60, `RECORD: ${m.nombre} ${String(m.puntos).padStart(6, '0')}`, 14, '#ffe06a');
 
     // Estampa: Brasa frente a la Espora, sobre el tejado de la fundición
     this.add.image(270, ALTO, 'fundicion').setOrigin(0.5, 1).setDepth(2);
@@ -128,13 +114,11 @@ export class IntroScene extends Phaser.Scene {
       if (!REDUCIR_MOVIMIENTO) this.tweens.add({ targets: e, y: (y as number) + 12, yoyo: true, repeat: -1, duration: 900 + i * 90, ease: 'Sine.easeInOut' });
     });
 
-    const tactil = window.matchMedia('(pointer: coarse)').matches;
+    const tactil = esTactil();
     const p = texto(575, tactil ? 'TOCA PARA\nEMPEZAR' : 'PULSA ENTER\nPARA EMPEZAR', 16, '#ffffff');
     this.tweens.add({ targets: p, alpha: 0.15, yoyo: true, repeat: -1, duration: 650, ease: 'Stepped' });
-    const ayudaTactil = () => `${inclinacion.elegida ? 'INCLINA: MOVER\nDEDO EN PANTALLA: FORJAR' : 'DESLIZA: MOVER Y FORJAR'}\nBOMBA: TOCA LOS MARTILLOS`;
-    const ayuda = texto(914, tactil ? ayudaTactil() : 'MOVER: FLECHAS O A-D\nFORJAR: ESPACIO, CTRL O G\nBOMBA: B, H O SHIFT\nP: PAUSA  M: SONIDO\n1, 2, 3: PROBAR JEFES', 12, '#ffe9c8')
+    texto(908, tactil ? 'DEDO ABAJO: SOLO MOVER\nDEDO ARRIBA: MOVER Y FORJAR\nBOMBA: TOCA LOS MARTILLOS' : 'MOVER: FLECHAS O A-D\nFORJAR: ESPACIO O G\nBOMBA: B O H\nP: PAUSA  M: SONIDO\n1, 2, 3: PROBAR JEFES', 12, '#ffe9c8')
       .setBackgroundColor('#231f2a').setPadding(10, 6, 10, 6);
-    if (inclinacion.disponible) this.selector = new SelectorControl(this, 848, 8, () => ayuda.setText(ayudaTactil()));
   }
 
   update(_t: number, ms: number) {

@@ -8,14 +8,15 @@ Requisito: Node.js 22 o superior.
     npm run preview  # probar la versión compilada
 
 - `src/config.ts`: valores de velocidad, calor, vidas y dificultad
-- `src/controls.ts`: teclado, táctil, inclinación del móvil y botón de martillazo
+- `src/controls.ts`: teclado, táctil (franja inferior: solo mover) y botón de martillazo
 - `src/brasa.ts`: personaje, yunque y animación del martillo
 - `src/boss.ts`: los tres jefes: ataques y fases
 - `src/waves.ts`: formaciones de cada oleada
 - `src/textures.ts`: gráficos generados por código
 - `src/music.ts`: música original generada por código
 - `src/audio.ts`: efectos de sonido sintetizados
-- `src/scenes/`: intro y partida
+- `src/records.ts`: tabla de mejores marcas con tres letras (se guarda en cada navegador)
+- `src/scenes/`: intro, partida y tabla de marcas
 
 Licencias de terceros (permiten uso comercial): Phaser (MIT), fuente Press Start 2P (SIL OFL 1.1).
 Gráficos y sonidos: originales, creados con código.

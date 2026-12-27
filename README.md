@@ -11,6 +11,7 @@ Requisito: Node.js 22 o superior.
 - `src/controls.ts`: teclado, táctil (franja inferior: solo mover) y botón de martillazo
 - `src/brasa.ts`: personaje, yunque y animación del martillo
 - `src/boss.ts`: los tres jefes: ataques y fases
+- `src/eleccion.ts`: mejora permanente a elegir tras cada jefe
 - `src/waves.ts`: formaciones de cada oleada
 - `src/textures.ts`: gráficos generados por código
 - `src/music.ts`: música original generada por código

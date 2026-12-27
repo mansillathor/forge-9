@@ -49,6 +49,23 @@ export const MEJORAS: Record<TipoMejora, { nombre: string; dura: number; color: 
 };
 export const BAJAS_POR_MEJORA = 26; // cae una mejora cada 26 enemigos, más o menos
 
+// Encadenar bajas multiplica los puntos. Se pierde al recibir daño o al tardar demasiado
+export const COMBO = {
+  tiempo: 2.5,                // segundos para la siguiente baja; se para si no hay enemigos a la vista
+  niveles: [8, 20, 40],       // bajas seguidas para x2, x3 y x4
+};
+
+// Mejoras para toda la partida: se elige una tras cada jefe
+export type TipoPermanente = 'fuelles' | 'ancha' | 'rojo' | 'tiempo' | 'bomba' | 'fuego';
+export const PERMANENTES: Record<TipoPermanente, { nombre: string; efecto: string; max: number; valor: number; color: number }> = {
+  fuelles: { nombre: 'FUELLES NUEVOS', efecto: 'LA FORJA SE ENFRIA ANTES', max: 3, valor: 0.2, color: 0x5fd8ff }, // +20% por nivel
+  ancha: { nombre: 'CHISPA GRUESA', efecto: 'CHISPAS MAS ANCHAS', max: 2, valor: 7, color: 0xffe06a },            // px por lado
+  rojo: { nombre: 'ACERO VIVO', efecto: 'LLEGAS ANTES AL ROJO', max: 2, valor: 0.07, color: 0xff4a12 },            // baja el umbral
+  tiempo: { nombre: 'BUEN TEMPLE', efecto: 'LAS MEJORAS DURAN MAS', max: 2, valor: 0.35, color: 0xd08bff },        // +35% por nivel
+  bomba: { nombre: 'TERCER MARTILLO', efecto: 'LLEVAS UNA BOMBA MAS', max: 1, valor: 1, color: 0xff7a1a },
+  fuego: { nombre: 'CUARTO FUEGO', efecto: 'TIENES UN FUEGO MAS', max: 1, valor: 1, color: 0xffb030 },
+};
+
 export const JEFE = {
   cada: 5,               // aparece cada 5 oleadas
   vida: 95,

@@ -1,12 +1,13 @@
 import Phaser from 'phaser';
 import {
-  ALTO, ANCHO, BAJAS_POR_MEJORA, DANO_COSTRA, ENEMIGOS, esTactil, FORJA, FRANJA, FUENTE, JEFE, JUGADOR, LLUVIA, MARTILLAZO, MEJORAS, OLEADAS,
-  REDUCIR_MOVIMIENTO, SECTORES, SUELO_Y, type TipoEnemigo, type TipoMejora,
+  ALTO, ANCHO, BAJAS_POR_MEJORA, COMBO, DANO_COSTRA, ENEMIGOS, esTactil, FORJA, FRANJA, FUENTE, JEFE, JUGADOR, LLUVIA, MARTILLAZO, MEJORAS, OLEADAS, PERMANENTES,
+  REDUCIR_MOVIMIENTO, SECTORES, SUELO_Y, type TipoEnemigo, type TipoMejora, type TipoPermanente,
 } from '../config';
 import { Boton } from '../boton';
 import { Brasa } from '../brasa';
 import { crearJefe, TIPOS_JEFE, type Acciones, type Disparo, type Jefe, type TipoJefe } from '../boss';
 import { BOTON, Controles } from '../controls';
+import { Eleccion } from '../eleccion';
 import { Estrellas } from '../starfield';
 import { activarAudio, alternarSonido, sfx } from '../audio';
 import { musica } from '../music';
@@ -72,6 +73,10 @@ export class GameScene extends Phaser.Scene {
   private vx = 0; private calor = 0; private bloqueo = 0; private recarga = 0;
   private vidas = 0; private invul = 0; private puntos = 0; private puesto = -1;
   private oleada = 0; private espera = 0; private congelado = 0;
+  private combo = 0; private comboT = 0; private comboMax = 0;
+  private niveles!: Record<TipoPermanente, number>;
+  private eleccion: Eleccion | null = null; private porElegir = false;
+  private txtCombo!: Phaser.GameObjects.Text;
   private pausado = false; private fin = false; private finT = 0;
 
   constructor() { super('Juego'); }
@@ -86,6 +91,9 @@ export class GameScene extends Phaser.Scene {
     this.bombas = MARTILLAZO.cantidad; this.vidas = JUGADOR.vidas; this.puesto = -1;
     this.oleada = (datos?.oleada ?? 1) - 1;
     this.espera = 0;
+    this.combo = this.comboT = this.comboMax = 0;
+    this.niveles = { fuelles: 0, ancha: 0, rojo: 0, tiempo: 0, bomba: 0, fuego: 0 };
+    this.eleccion = null; this.porElegir = false;
 
     this.estrellas = new Estrellas(this);
     this.nubes = [[90, 260, 6, 5], [470, 520, 7, 6], [240, 60, 8, 4]].map(([x, y, sx, sy]) =>
@@ -119,6 +127,7 @@ export class GameScene extends Phaser.Scene {
       if (e.repeat) return;
       if (e.code === 'KeyM') this.mensaje(alternarSonido() ? 'SONIDO: OFF' : 'SONIDO: ON', 700);
       else if ((e.code === 'KeyP' || e.code === 'Escape') && !this.fin) this.pausar(!this.pausado);
+      else if (this.eleccion && !this.pausado) this.eleccion.tecla(e.code);
       else if (['Enter', 'Space', 'KeyG'].includes(e.code)) this.confirmar();
     });
     this.input.on('pointerdown', (p: Phaser.Input.Pointer) => {
@@ -126,6 +135,7 @@ export class GameScene extends Phaser.Scene {
       if (this.btnSalir.toca(p)) this.salir();
       else if (this.btnMenu.toca(p)) this.pausar(true);
       else if (this.pausado) { if (this.btnSeguir.toca(p)) this.pausar(false); } // en pausa solo cuentan los botones
+      else if (this.eleccion) this.eleccion.tocar(p);
       else this.confirmar();
     });
 
@@ -191,6 +201,13 @@ export class GameScene extends Phaser.Scene {
     const dt = Math.min(ms, 50) / 1000;
     if (this.pausado) return;
     if (this.fin) { this.estrellas.update(dt); this.finT += dt; return; }
+    if (this.eleccion) {
+      this.estrellas.update(dt);
+      this.eleccion.update(dt);
+      this.controles.martillazo(); // descarta la bomba pedida mientras se elige
+      this.pintarHud();
+      return;
+    }
     // Micropausa al destruir algo grande: da peso al golpe
     if (this.congelado > 0) { this.congelado -= dt; return; }
 
@@ -223,7 +240,52 @@ export class GameScene extends Phaser.Scene {
       this.moverEsporas(dt);
     }
     if (!this.fin) this.colisiones();
+    this.contarCombo(dt);
     this.pintarHud();
+  }
+
+  // ---------- Combos y mejoras permanentes ----------
+  private get multiplicador() { return 1 + COMBO.niveles.filter(n => this.combo >= n).length; }
+  private get umbralRojo() { return FORJA.alRojo - this.niveles.rojo * PERMANENTES.rojo.valor; }
+  private get maxBombas() { return MARTILLAZO.cantidad + this.niveles.bomba; }
+  private get maxVidas() { return JUGADOR.vidas + this.niveles.fuego; }
+  private duracion(t: (typeof TEMPORALES)[number]) { return MEJORAS[t].dura * (1 + this.niveles.tiempo * PERMANENTES.tiempo.valor); }
+
+  private sumarCombo() {
+    const antes = this.multiplicador;
+    this.combo++;
+    this.comboT = COMBO.tiempo;
+    this.comboMax = Math.max(this.comboMax, this.combo);
+    if (this.multiplicador > antes) {
+      this.flotante(this.brasa.x, this.brasa.y - 90, `COMBO x${this.multiplicador}`, '#ffe06a', 18, 1100);
+      sfx.listo();
+    }
+  }
+
+  private contarCombo(dt: number) {
+    if (!this.combo || this.paralisis > 0) return;
+    const hayBlanco = this.jefe?.enEscena || this.racimos.some(r => r.miembros.some(e => e.o.y > 0));
+    if (hayBlanco && (this.comboT -= dt) <= 0) this.combo = 0;
+  }
+
+  /** Devuelve false si ya no quedan mejoras por ofrecer */
+  private ofrecerMejora(): boolean {
+    const libres = (Object.keys(PERMANENTES) as TipoPermanente[]).filter(t => this.niveles[t] < PERMANENTES[t].max);
+    if (!libres.length) return false;
+    this.tweens.killTweensOf(this.aviso);
+    this.aviso.setText('');
+    this.pista.setVisible(false);
+    this.eleccion = new Eleccion(this, Phaser.Utils.Array.Shuffle(libres).slice(0, 3), this.niveles, t => {
+      this.eleccion = null;
+      this.niveles[t]++;
+      if (t === 'bomba') this.bombas++;
+      if (t === 'fuego') this.vidas++;
+      sfx.mejora();
+      this.polvo.explode(24, this.brasa.x, this.brasa.y);
+      this.mensaje(PERMANENTES[t].nombre, 900);
+      this.espera = 1.2;
+    });
+    return true;
   }
 
   // ---------- Jugador y forja ----------
@@ -238,7 +300,7 @@ export class GameScene extends Phaser.Scene {
     for (const k of TEMPORALES) this.tiempos[k] = Math.max(0, this.tiempos[k] - dt);
 
     this.recarga -= dt;
-    this.calor = Math.max(0, this.calor - FORJA.enfriamiento * dt);
+    this.calor = Math.max(0, this.calor - FORJA.enfriamiento * (1 + this.niveles.fuelles * PERMANENTES.fuelles.valor) * dt);
     const forjando = this.controles.forjar && this.bloqueo <= 0;
     if (this.bloqueo > 0) {
       this.bloqueo -= dt;
@@ -253,14 +315,14 @@ export class GameScene extends Phaser.Scene {
   }
 
   private golpeYunque() {
-    const roja = this.calor >= FORJA.alRojo, perfora = this.tiempos.perfora > 0;
+    const roja = this.calor >= this.umbralRojo, perfora = this.tiempos.perfora > 0;
     const x = this.brasa.x, y = this.brasa.y + 4;
     // Cada golpe despide varias chispas en abanico
     const lados = this.tiempos.abanico > 0 ? [-2.6, -1.2, 0, 1.2, 2.6] : [-0.5, 0.5];
     for (const l of lados) {
       const vx = l * (this.tiempos.abanico > 0 ? 75 : 24) + Phaser.Math.Between(-10, 10);
       const o = this.add.image(x + l * 20, y - Math.random() * 14, perfora ? 'chispa_perfora' : roja ? 'chispa_roja' : 'chispa')
-        .setDepth(6).setRotation(Math.atan2(vx, FORJA.velocidad));
+        .setDepth(6).setRotation(Math.atan2(vx, FORJA.velocidad)).setScale(1 + this.niveles.ancha * 0.35, 1);
       this.chispas.push({ o, roja, perfora, vx, vy: -FORJA.velocidad, tocados: new Set() });
     }
     this.recarga = FORJA.cadencia;
@@ -344,7 +406,7 @@ export class GameScene extends Phaser.Scene {
     if (!this.bolsa.length) this.bolsa = Phaser.Utils.Array.Shuffle(['abanico', 'fuelle', 'perfora', 'temple', 'martillo'] as TipoMejora[]);
     let tipo = this.bolsa.pop()!;
     // No ofrece algo que ya está al máximo
-    if ((tipo === 'martillo' && this.bombas >= MARTILLAZO.cantidad) || (tipo === 'temple' && this.escudo)) tipo = 'abanico';
+    if ((tipo === 'martillo' && this.bombas >= this.maxBombas) || (tipo === 'temple' && this.escudo)) tipo = 'abanico';
     this.capsulas.push({ o: this.add.image(Phaser.Math.Clamp(x, 40, ANCHO - 40), y, 'm_' + tipo).setDepth(6), tipo });
   }
 
@@ -366,9 +428,9 @@ export class GameScene extends Phaser.Scene {
 
   private aplicarMejora(t: TipoMejora) {
     if (t === 'temple') this.escudo = true;
-    else if (t === 'martillo') this.bombas = Math.min(MARTILLAZO.cantidad, this.bombas + 1);
+    else if (t === 'martillo') this.bombas = Math.min(this.maxBombas, this.bombas + 1);
     else {
-      this.tiempos[t] = MEJORAS[t].dura;
+      this.tiempos[t] = this.duracion(t);
       if (t === 'fuelle' && this.bloqueo > 0) { this.bloqueo = 0; this.calor = 0; }
     }
     sfx.mejora();
@@ -391,6 +453,10 @@ export class GameScene extends Phaser.Scene {
     if (this.racimos.length || this.jefe) return;
     this.espera = Math.min(this.espera, 0.8);
     if (this.espera > 0) return;
+    if (this.porElegir) {
+      this.porElegir = false;
+      if (this.ofrecerMejora()) return;
+    }
 
     this.oleada++;
     this.evento = eventoDe(this.oleada);
@@ -567,18 +633,21 @@ export class GameScene extends Phaser.Scene {
     const { x, y } = this.jefe!.o;
     this.jefe!.destruir();
     this.jefe = null;
-    this.puntos += JEFE.puntos;
+    this.sumarCombo();
+    const pts = JEFE.puntos * this.multiplicador;
+    this.puntos += pts;
+    this.porElegir = true;
     for (const s of this.esporas) s.o.destroy();
     this.esporas = [];
-    this.vidas = Math.min(JUGADOR.vidas, this.vidas + 1);
-    this.bombas = Math.min(MARTILLAZO.cantidad, this.bombas + 1);
+    this.vidas = Math.min(this.maxVidas, this.vidas + 1);
+    this.bombas = Math.min(this.maxBombas, this.bombas + 1);
     for (let i = 0; i < 9; i++) {
       this.time.delayedCall(i * 110, () => {
         this.restos.explode(26, x + Phaser.Math.Between(-80, 80), y + Phaser.Math.Between(-60, 60));
         this.temblor(120, 0.008); sfx.explota();
       });
     }
-    this.flotante(x, y, `+${JEFE.puntos}`, '#ffe06a', 24, 1500);
+    this.flotante(x, y, `+${pts}`, '#ffe06a', 24, 1500);
     this.mensaje('JEFE DESTRUIDO\n\n+1 FUEGO  +1 BOMBA', 2000);
     this.soltarMejora(x, y);
     this.espera = 3;
@@ -593,11 +662,12 @@ export class GameScene extends Phaser.Scene {
       if (c.perfora) c.tocados.add(blanco); else c.o.destroy();
     };
 
+    const extra = this.niveles.ancha * PERMANENTES.ancha.valor;
     for (const r of this.racimos) {
       for (const e of r.miembros) {
         const d = ENEMIGOS[e.tipo];
         for (const c of this.chispas) {
-          if (!c.o.active || c.tocados.has(e) || !toca(c.o, e.o, d.mw + 6, d.mh + 12)) continue;
+          if (!c.o.active || c.tocados.has(e) || !toca(c.o, e.o, d.mw + 6 + extra, d.mh + 12)) continue;
           gastar(c, e);
           e.vida -= e.tipo === 'costra' ? (c.roja || c.perfora ? DANO_COSTRA.rojo : DANO_COSTRA.normal) : 1;
           e.destello = 0.07; e.o.setTexture(e.tipo + '_b');
@@ -623,6 +693,7 @@ export class GameScene extends Phaser.Scene {
       if (pieza) { gastar(c, pieza); sfx.rebote(); if (!c.o.active) continue; }
       if (!toca(c.o, j.o, j.mw, j.mh)) continue;
       gastar(c, j);
+      if (this.combo) this.comboT = COMBO.tiempo; // golpear al jefe mantiene la cadena
       if (j.abierto) sfx.impacto(); else sfx.rebote();
       if (j.golpear(c.roja ? 1.5 : 1)) this.matarJefe(); // al rojo también hace más daño al jefe
     }
@@ -634,7 +705,7 @@ export class GameScene extends Phaser.Scene {
 
     for (const s of this.esporas) {
       // Las esporas se pueden derribar
-      const c = this.chispas.find(q => q.o.active && !q.tocados.has(s) && toca(q.o, s.o, 15, 20));
+      const c = this.chispas.find(q => q.o.active && !q.tocados.has(s) && toca(q.o, s.o, 15 + extra, 20));
       if (c) { gastar(c, s); this.restos.explode(5, s.o.x, s.o.y); s.o.destroy(); continue; }
       if (this.invul <= 0 && toca(s.o, this.brasa, 25, 36)) {
         s.o.destroy(); this.recibirDano();
@@ -648,7 +719,8 @@ export class GameScene extends Phaser.Scene {
   private destruir(e: Enemigo, roja: boolean) {
     e.viva = false;
     const { x, y } = e.o;
-    const pts = ENEMIGOS[e.tipo].puntos * (roja ? 2 : 1);
+    this.sumarCombo();
+    const pts = ENEMIGOS[e.tipo].puntos * (roja ? 2 : 1) * this.multiplicador;
     this.puntos += pts;
     this.restos.explode(e.tipo === 'saco' ? 28 : 12, x, y);
     e.o.destroy();
@@ -675,6 +747,7 @@ export class GameScene extends Phaser.Scene {
       return;
     }
     this.vidas--;
+    this.combo = 0;
     sfx.dano();
     this.polvo.explode(20, this.brasa.x, this.brasa.y);
     this.temblor(260, 0.013);
@@ -696,7 +769,7 @@ export class GameScene extends Phaser.Scene {
     this.add.rectangle(270, 236, ANCHO, 4, 0xff7a1a).setDepth(39);
     this.add.rectangle(270, 564, ANCHO, 4, 0xff7a1a).setDepth(39);
     this.aviso.setPosition(270, 400).setAlpha(1).setScale(1).setFontSize(20)
-      .setText(`LA FORJA SE APAGA\n\n${this.puntos} PUNTOS\n${this.puesto === 0 ? '¡NUEVA MARCA!' : entra ? `PUESTO ${this.puesto + 1}` : `MEJOR: ${mejor()}`}\n\nENTER O TOCA\n${entra ? 'PARA TU NOMBRE' : 'PARA REPETIR'}`);
+      .setText(`LA FORJA SE APAGA\n\n${this.puntos} PUNTOS\nCOMBO MAXIMO: ${this.comboMax}\n${this.puesto === 0 ? '¡NUEVA MARCA!' : entra ? `PUESTO ${this.puesto + 1}` : `MEJOR: ${mejor()}`}\n\nENTER O TOCA\n${entra ? 'PARA TU NOMBRE' : 'PARA REPETIR'}`);
     this.btnMenu.ver(false);
     this.btnSalir.ver(!entra);
   }
@@ -708,14 +781,15 @@ export class GameScene extends Phaser.Scene {
     const texto = (x: number, y: number, t: string, tam: number, color: string) =>
       this.add.text(x, y, t, { fontFamily: FUENTE, fontSize: `${tam}px`, color, align: 'center', lineSpacing: 14 }).setDepth(30);
     this.txtPuntos = texto(18, 18, '', 16, '#ffffff');
+    this.txtCombo = texto(170, 16, '', 18, '#ffe06a').setOrigin(0.5, 0);
     this.txtOleada = texto(ANCHO - 18, 18, '', 16, '#ffc58a').setOrigin(1, 0);
     this.txtJefe = texto(270, 52, 'LA MATRIZ', 13, '#ff9ac8').setOrigin(0.5, 0);
     this.barra = this.add.graphics().setDepth(29);
     this.txtCalor = texto(270, 864, 'CALOR', 12, '#ffe9c8').setOrigin(0.5, 0);
     this.halo = this.add.image(270, 918, 'brillo').setTint(0xff8a2a).setScale(2.2, 1).setBlendMode('ADD').setDepth(28).setVisible(false);
     this.pista = texto(270, 640, '', 14, '#ffe9c8').setOrigin(0.5).setBackgroundColor('#1d1420').setPadding(12, 10, 12, 10).setVisible(false);
-    this.bombasHud = Array.from({ length: MARTILLAZO.cantidad }, (_, i) =>
-      this.add.image(BOTON.x - 19 + i * 38, BOTON.y, 'martillo').setAngle(20).setDepth(30));
+    this.bombasHud = Array.from({ length: MARTILLAZO.cantidad + PERMANENTES.bomba.max }, () =>
+      this.add.image(BOTON.x, BOTON.y, 'martillo').setAngle(20).setDepth(30));
     this.iconos = {
       abanico: this.add.image(0, 0, 'm_abanico'), fuelle: this.add.image(0, 0, 'm_fuelle'), perfora: this.add.image(0, 0, 'm_perfora'),
     };
@@ -731,10 +805,17 @@ export class GameScene extends Phaser.Scene {
     this.txtPuntos.setText(String(this.puntos).padStart(5, '0'));
     this.txtOleada.setText(`OLEADA ${Math.max(1, this.oleada)}`);
     const g = this.barra.clear();
-    const caliente = this.calor >= FORJA.alRojo;
+    // Combo: multiplicador y tiempo que queda para seguir la cadena
+    const mult = this.multiplicador;
+    this.txtCombo.setVisible(this.combo >= 3).setText(`x${mult}`).setColor(['#a89cae', '#ffe06a', '#ff9a26', '#ff4a12'][mult - 1]);
+    if (this.combo >= 3) {
+      g.fillStyle(0x3a2a38).fillRect(140, 40, 60, 5);
+      g.fillStyle(0xffe06a).fillRect(140, 40, 60 * Math.max(0, this.comboT / COMBO.tiempo), 5);
+    }
+    const caliente = this.calor >= this.umbralRojo;
     // Franja de solo mover: dos flechas siguen a Brasa y se encienden al moverse sin forjar
     const mueve = this.controles.soloMueve;
-    const cx = Phaser.Math.Clamp(Math.round(this.brasa.x / 3) * 3, 174, 345);
+    const cx = Phaser.Math.Clamp(Math.round(this.brasa.x / 3) * 3, 174, 345 - this.niveles.fuego * 32);
     this.halo.setVisible(mueve && !this.fin).setPosition(cx, 918);
     g.fillStyle(mueve ? 0xffe06a : 0x6a5a68);
     for (const l of [-1, 1]) for (let f = -4; f <= 4; f++) g.fillRect(cx + l * (39 - Math.abs(f) * 5) - 6, 916 + f * 4, 12, 4);
@@ -744,16 +825,17 @@ export class GameScene extends Phaser.Scene {
     g.fillStyle(this.bloqueo > 0 ? 0x8a8090 : this.tiempos.fuelle > 0 ? 0x5fd8ff : caliente ? 0xff4a12 : 0xffb030).fillRect(x, y, w * Math.min(1, this.calor), h);
     g.fillStyle(0x0b0710);
     for (let i = 1; i < 43; i++) g.fillRect(x + i * 12 - 1, y, 2, h); // tramos, como un termómetro
-    g.fillStyle(0xffffff).fillRect(x + w * FORJA.alRojo, y - 4, 3, h + 8); // umbral de puntos dobles
+    g.fillStyle(0xffffff).fillRect(x + w * this.umbralRojo, y - 4, 3, h + 8); // umbral de puntos dobles
     this.txtCalor.setText(this.bloqueo > 0 ? '¡BLOQUEADO!' : caliente ? 'AL ROJO x2' : 'CALOR');
 
     // Martillazos: también es el botón táctil
     g.fillStyle(0x0b0710).fillRect(BOTON.x - 44, BOTON.y - 32, 88, 64);
     g.lineStyle(3, this.bombas ? 0xff7a1a : 0x4a3a48).strokeRect(BOTON.x - 44, BOTON.y - 32, 88, 64);
-    this.bombasHud.forEach((o, i) => o.setAlpha(i < this.bombas ? 1 : 0.18));
+    const nb = this.maxBombas, paso = nb > 2 ? 27 : 38;
+    this.bombasHud.forEach((o, i) => o.setVisible(i < nb).setX(BOTON.x + (i - (nb - 1) / 2) * paso).setAlpha(i < this.bombas ? 1 : 0.18));
 
-    for (let i = 0; i < JUGADOR.vidas; i++) {
-      const vx = ANCHO - 28 - (JUGADOR.vidas - i) * 32 + 8;
+    for (let i = 0; i < this.maxVidas; i++) {
+      const vx = ANCHO - 28 - (this.maxVidas - i) * 32 + 8;
       // Cada vida es un fuego de la forja; al perderla queda solo el rescoldo
       const viva = i < this.vidas;
       const dibujo = viva ? LLAMA[Math.floor(this.time.now / 170 + i) % 2] : RESCOLDO;
@@ -772,7 +854,7 @@ export class GameScene extends Phaser.Scene {
       const ix = 40 + n++ * 54;
       o.setPosition(ix, 70);
       g.fillStyle(0x3a2a38).fillRect(ix - 22, 97, 45, 6);
-      g.fillStyle(MEJORAS[k].color).fillRect(ix - 22, 97, 45 * (t / MEJORAS[k].dura), 6);
+      g.fillStyle(MEJORAS[k].color).fillRect(ix - 22, 97, 45 * (t / this.duracion(k)), 6);
     }
 
     this.txtJefe.setVisible(!!this.jefe).setText(this.jefe?.nombre ?? '');
